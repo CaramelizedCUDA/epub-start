@@ -1,6 +1,6 @@
 [package]
 name = "epub-start"
-version = "0.1.0"
+version = "0.2.0"
 description = "A minimal, high-performance cross-platform EPUB reader"
 authors = [""]
 edition = "2021"

@@ -119,6 +119,7 @@ B0 的输出是缺口清单和每个缺口的验收标准。审计完成前，�
 B2 采用以下初始门禁，首次可重复 release 基线建立后只允许收紧；放宽必须记录原因并经人工批准：
 
 - arm64 release APK 不超过 40 MiB，Rust 原生库不超过 30 MiB，前端 `dist` 不超过 2 MiB；相对已提交基线增长超过 10% 即使仍低于绝对上限也必须解释；
+- **2026-11-19 `v0.2.0`（`versionCode = 2000`）基线刷新（经人工批准）**：纸与墨 UI 重构与分页/重排锚定修复合入后，经 2B 死代码清理（`-892 B`）前端 `dist` 为 `666,877 B`（相对 2026-08-22 B2 基线 `595,644 B` 增长 `+11.96%`，仍仅为 `2 MiB` 硬上限的 `31.8%`）。按本节规则经用户批准（先 2B 后 2A），将 `release-baselines/android-arm64-release.json` 更新为 `v0.2.0` 基线：APK `11,717,768 B`、AAB `11,522,542 B`、Cargo release `.so` `13,291,368 B`、打包 `.so` `9,111,944 B`、`dist` `666,877 B`；四项上限（`40 MiB` APK、`30 MiB` `.so`、`2 MiB` `dist`、`10%` 相对增幅门禁）**保持不变**，并同步登记于 [SECURITY.md](SECURITY.md) 与 [v0.2.0 候选验证记录](docs/verification/release-v0.2.0-2026-11-19.md)。
 - debug APK 只用于诊断，不作为发布体积证明；profile 使用 release Rust、独立包名、可调试应用、关闭 JNI debug/R8 和 debug 签名，供日常诊断/AVD 验收；release 不得携带 Rust/NDK 运行时调试段、测试 EPUB 或预置来源缓存；
 - Android 来源缓存软上限 256 MiB、硬上限 512 MiB；封面缓存软上限 64 MiB、硬上限 128 MiB；搜索索引文本账面硬上限 256 MiB，当前统一常量合计 896 MiB、不超过 1 GiB；补充 6 GiB AVD 已记录 SQLite 低余量主库/rollback journal 峰值，WAL/SHM 未观察到，不把未使用的日志模式写成已通过场景；
 - 来源缓存命中必须更新 `last_accessed_at` 并按持久化真实 LRU 淘汰，活动 `SourceLease` 不得被删除。封面按 `books.updated_at, id` 确定淘汰顺序；asset 读取不可观测，不宣称命中 LRU。无法在硬上限内安全完成写入时返回稳定资源限制错误，不得静默突破上限；

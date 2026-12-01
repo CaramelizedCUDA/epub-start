@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "target": "aarch64-linux-android",
-  "recordedAt": "2026-08-22",
-  "basis": "Final B2 Android storage closeout static baseline after cache consistency and release-gate review; complete Gradle lint remains externally blocked.",
+  "recordedAt": "2026-11-19",
+  "basis": "v0.2.0 (versionCode 2000) EPUB milestone baseline after Paper-and-Ink UI redesign, pagination/reflow anchor fixes, and 2B dead-code cleanup (dist reduced -892 B to 666,877 B; +11.96% vs B2 595,644 B, within 2 MiB absolute cap; refreshed per ROADMAP.md:119-121 with user-approved 2A fallback). Clean arm64 release APK/AAB verified with :app:lintArm64Release 0 errors.",
   "toolchain": {
     "node": "22.22.2",
     "npm": "10.9.7",
@@ -24,10 +24,10 @@
     "relativeGrowthPercent": 10
   },
   "artifacts": {
-    "apkBytes": 11557632,
-    "aabBytes": 11365807,
-    "rustNativeBytes": 13040288,
-    "packagedNativeBytes": 8951720,
-    "distBytes": 595644
+    "apkBytes": 11717768,
+    "aabBytes": 11522542,
+    "rustNativeBytes": 13291368,
+    "packagedNativeBytes": 9111944,
+    "distBytes": 666877
   }
 }

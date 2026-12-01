@@ -17,7 +17,7 @@
 | [AGENTS](../AGENTS.md) | Agent 任务入口、共同权限/验证规则与模型执行路由 |
 | [模型路由](agents/model-routing.md) | 模型/推理候选、委派边界与外部模型可用条件 |
 | [结构化执行补充](agents/structured-execution.md) | 所有非 Astra 或型号不明执行者的独立执行检查点 |
-| [ADR](adr/0001-reading-duration-history.md) | 已接受的重要设计决策及其理由 |
+| [ADR](adr/0001-reading-duration-history.md) | 已接受的重要设计决策（[0001](adr/0001-reading-duration-history.md)）及待评审的 P3.0 Proposed 草案（[0002](adr/0002-multi-format-model-and-locations.md)、[0003](adr/0003-import-inspector-and-source-lifecycle.md)、[0004](adr/0004-resource-streaming-and-security-budgets.md)、[0005](adr/0005-p3-bundle-budget-and-dependencies.md)；Proposed 草案不解锁 P3 编码或依赖） |
 
 ## 验收与历史
 

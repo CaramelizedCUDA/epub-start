@@ -4,11 +4,19 @@
 
 ## 当前状态与工作规则
 
-### 2026-10-09 纸与墨 UI 重构
+### 2026-11-19 v0.2.0 发布候选收口与 P3.0 架构草案（待终验签发）
 
-用户批准按新手机设计稿与交互示例直接实施：统一前端语言、处理 EPUB 阅读问题、保留 TXT/PDF 展示扩展边界。本次不实现新格式、不解锁解析依赖/IPC/Schema，也不提交或发布。实现及当前检查集中于 [纸与墨重构记录](docs/verification/ui-paper-ink-2026-10-09.md)；Windows WebView2 与 Android 实际阅读验收单独列出，历史完成状态不回写。
+在已合入 `main` 的纸与墨 UI 重构（`415c704`，2026-10-11）与重排锚定修复 / Playwright E2E / 暂存区门禁（`8c12282`、`9e64fa2`、`ec82ed4`，2026-10-14）基础上，本轮完成 `v0.2.0`（Android `versionCode = 2000`）发布候选准备与 P3.0 冻结前架构草案，**尚未打 tag、正式签名或发布至 GitHub**：
 
-用户预览后的展示纠偏与柔和深色保留。2026-10-10 接续定点修复四项：页码浮点边界纠偏、继续阅读保存位置文案、真实安全区及系统栏主题同步。前端构建、Reader 红绿及79/79回归、独立增量审阅通过；新隔离 x86_64 profile APK（SHA256 `AF781F3B…E56345`）在同一 Android35/WebView124 副本保留数据安装，四项最小原生路径通过。进程冷启实际回竖屏，目标段落和设置恢复，不宣称同几何横屏精确保位。**不判整体验收通过、不补勾 E5/E9/E10**；早期触控归因、Windows 最终候选、真机/OEM/旧 WebView和用户原样本 issue #3 仍待承接。实现、真实动作及未测范围见同一[集中记录](docs/verification/ui-paper-ink-2026-10-09.md#2026-10-10-四项定点修复与最小复验)，副本重开与当前候选见[交接](.yan/安卓模拟器验收交接.md)。
+- **代码清理与契约对齐（已验证）**：移除 `EpubReader.tsx` / `index.css` 中无效的 `pageTurn` 死代码与重复图片保存分支（`dist/` 减少 `892 B` 至 `666,877 B`）；消除 `reading_activity_service.rs:254` 冗余 `unreachable!()`（恢复生产代码 `0` 处 `unreachable!()`）；补齐 `src/lib/tauri.ts` 中 `SEARCH_INDEX_CANCELLED:` / `SEARCH_INDEX_INTERRUPTED:` 前缀并完成红绿回归；版本号统一升级至 `0.2.0`（`versionCode = 2000`），无新增运行时依赖。
+- **自动化、E2E 与双端释放构建（2026-11-19 全绿）**：`npm run check:fast`、`cargo test`（199/199）、`test:frontend`（90/90）、`check:arch`（40 文件 0/0）、`audit:check`（678 行/693 次）、Playwright `harness`（8/8）与 `app`（24/24）全部通过；新生成 Windows x64 `v0.2.0` release `epub-start.exe`（`12,667,904 B`）与 Android `arm64-v8a` `v0.2.0` unsigned release APK（`11,717,768 B`）/ AAB（`11,522,542 B`）；`:app:lintArm64Release` 0 error（37 warnings、1 hint）；按 [ROADMAP](ROADMAP.md) 第 119–121 行经用户批准（先 2B 瘦身、未低于 +10% 后转 2A 基线更新）刷新 `release-baselines/android-arm64-release.json` 后，`npm run audit:android-release` 通过。详细哈希、命令与边界见 [v0.2.0 候选验证记录](docs/verification/release-v0.2.0-2026-11-19.md) 与 [v0.2.0 发布说明草案](docs/releases/v0.2.0.md)。
+- **2026-11-17 个人自用升级线索（非正式验收记录）**：维护者已于 2026-11-17 将 `c707cca` 自签 arm64 APK 原地升级到个人手机（保留自 2026-08-24 的应用数据），但未留存正式运行态验收记录，且不包含本次 `v0.2.0` 版本号与 2B/3A 改动。
+- **正式签发前仍待执行**：在新 `v0.2.0` Windows `epub-start.exe` 上完成 WebView2 交互冒烟；使用正式 keystore 签名 `v0.2.0` Android arm64 APK 并完成真机安装与阅读冒烟；以及由用户执行 Git 提交、打 `v0.2.0` tag 与公开 Release。**不补勾 E5–E11 历史全矩阵复选框**（Linux、旧 Android 全矩阵、耗电与用户原样本 issue #3 仍诚实保留未测）。
+- **P3.0 多格式架构草案（仍处于冻结区）**：已起草 4 份 **Proposed** 状态 ADR（[ADR 0002](docs/adr/0002-multi-format-model-and-locations.md)、[ADR 0003](docs/adr/0003-import-inspector-and-source-lifecycle.md)、[ADR 0004](docs/adr/0004-resource-streaming-and-security-budgets.md)、[ADR 0005](docs/adr/0005-p3-bundle-budget-and-dependencies.md)）并融入 Probe A/B/C 实测数据（修正了 UnRAR/JS7z 与 `GPL-3.0-only` 冲突、UTF-16LE 误标 `utf-8.txt`、未置位 UTF-8 ZIP 文件名与 COOP/COEP 破坏 `asset://` 封面等问题）。所有 P3 编码、迁移、依赖与 stub **继续冻结**，等待用户逐项评审批准后再进入 P3.1 TXT。
+
+### 2026-10-09–10-14 纸与墨 UI 重构与 E2E 门禁（已合入 main）
+
+2026-10-09–10-11 纸与墨 UI 重构、分页防御与三项独立审阅修正已于 2026-10-11 合入 `main`（`415c704`）；2026-10-14 接续合入重排锚定列窗口与页校正修复、Playwright `epubstart-e2e/`（固定 NotoSansSC 字体与基线快照）及暂存区门禁（`8c12282`、`9e64fa2`、`ec82ed4`）。原实现与 Android API35 AVD 抽验过程保留于 [纸与墨重构记录](docs/verification/ui-paper-ink-2026-10-09.md)，E2E 与提交前门禁交接见 [E2E 门禁交接](docs/verification/e2e-gate-handover-2026-10-14.md)；历史完成状态不回写，未测项由上节 `v0.2.0` 候选收口与 E5/E9/E10 承接。
 
 ### 2026-09-16 首版 v0.1.0 定稿
 

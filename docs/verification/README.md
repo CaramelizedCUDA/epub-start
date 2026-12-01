@@ -4,6 +4,9 @@
 
 | 记录 | 用途与范围 |
 | --- | --- |
+| [v0.2.0 候选验证记录](release-v0.2.0-2026-11-19.md) | `v0.2.0`（`versionCode=2000`）自动化/E2E、双端 release 构建、lint、2B→2A 基线更新及待签发冒烟边界 |
+| [E2E 与提交前门禁交接](e2e-gate-handover-2026-10-14.md) | Chromium `harness` 接入暂存区门禁、NotoSansSC 字体固定与 `app` 24/24 基线快照交接 |
+| [纸与墨 UI 重构记录](ui-paper-ink-2026-10-09.md) | 纸与墨前端重构、分页与初始恢复修复、PI-01..04 与 10-11 独立审阅修正及 Android API35 AVD 抽验边界 |
 | [v0.1.0 签发与发布](release-v0.1.0-2026-09-16.md) | GPL、正式 Android 签名、分发文件与对应源码；保留实际未测边界 |
 | [首版归并与归档](first-release-closeout-2026-09-16.md) | main 接收验收候选、目录归档、证据复用及发布待办 |
 | [当前候选入口](epub-closeout-current-2026-09-15.md) | 当前 main 与旧候选归档位置 |

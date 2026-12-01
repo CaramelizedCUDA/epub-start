@@ -1,0 +1,60 @@
+# v0.2.0 发布候选验证记录 — 2026-11-19
+
+- 状态：**发布候选（未正式签名、未打 tag、未发布至 GitHub）**
+- 范围：基于 `main` (`c707cca`) 加本轮 `v0.2.0`（Android `versionCode = 2000`）2B 死代码清理、3A 契约/审计修复与版本号升级，面向 **Windows x64** 与 **Android arm64-v8a**；采用 `GPL-3.0-only` 许可，无新增生产运行时依赖，不解锁 P3 多格式代码。
+
+## 变更范围（相对 v0.1.0 / `ed7e300`）
+
+1. **已合入 `main`（`eb2d1b9`..`c707cca`）**：
+   - `protocol/mod.rs` URI 百分号解码（`eb2d1b9`）与图片查看器 URL 编码修复（`90e34fe`）。
+   - 纸与墨 UI 重构与分页/恢复修复（`9ef66cf` / `415c704`）：`BookActionsSheet`、`ReaderChrome`、`ReaderSettingsPanel`、`pagination.ts`、初始恢复重排队列、`MainActivity.kt` 真实安全区与系统栏主题同步、PI-01..04 及 10-11 三项审阅修正。
+   - 重排锚定列窗口与分页页校正修复、Playwright E2E 套件（`epubstart-e2e/`，嵌入 NotoSansSC 子集字体与基线快照）及暂存区门禁（`8c12282`、`9e64fa2`、`ec82ed4`）。
+2. **2026-11-19 候选收口改动（工作区待用户提交）**：
+   - **2B 死代码清理与真实滑动回归**：移除 `src/features/reader/EpubReader.tsx` 与 `src/index.css` 中无效的 `pageTurn` 控制器/状态分支、`contentDriven` 死 CSS，消除 `handleSaveImage` 重复实现，并删除零调用的死桩文件 `src/features/reader/engine/pageTurn.ts`；将 `scripts/frontend-tests/pageTurn.test.cjs` 重写为直连真实 `EpubReader.tsx` + `imageInteractions.ts` 的滑动提交/取消/陈旧会话防护测试（隔离注入 drop-nav / double-nav / stale-guard 三类缺陷红→绿自证），并将全部被测生产文件（`src/lib/tauri.ts`、`EpubReader.tsx`、`reflow.ts`、`imageInteractions.ts`）纳入 `scripts/test-frontend.mjs` 指纹哈希。清理后 `dist/` 由 `667,769 B` 降至 `666,877 B`（`-892 B`）；后续测试与死桩删除未修改任何运行时包文件，`dist/` 保持逐字节一致（同 4 个哈希文件），因此下方新构建的 `v0.2.0` Windows EXE 与 Android arm64 APK/AAB 无需重编、继续有效。
+   - **3A 契约/审计对齐**：`src-tauri/src/services/reading_activity_service.rs:243-268` 合并为单一穷尽 `match period`，消除第 254 行防御性 `unreachable!()`（全量生产代码 `0` 处 `.unwrap()`、`0` 处 `unreachable!()`）；`src/lib/tauri.ts` 的 `knownPrefixes` 补齐 `SEARCH_INDEX_CANCELLED:` 与 `SEARCH_INDEX_INTERRUPTED:`（与 [IPC.md](../../IPC.md) 19/19 一致），并在 `scripts/frontend-tests/seriesSearch-closeout.test.cjs` 完成红→绿自证（修前 `83/85`、修后 `90/90`）。
+   - **版本号升级**：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 升级至 `0.2.0`（Tauri v2 自动计算 Android `versionCode = 2000`）。
+   - **2A 基线刷新与治理文档同步**：因 2B 清理后 `dist/` 仍为 `666,877 B`（相对 2026-08-22 B2 基线 `595,644 B` 为 `+11.96%`，超出 `+10%` 增幅门禁、远低于 `2 MiB` 绝对上限），按 [ROADMAP.md](../../ROADMAP.md) 第 119–121 行与 [ARCHITECTURE.md](../../ARCHITECTURE.md) 第 94 行，经用户批准「先 2B 后 2A」刷新 `release-baselines/android-arm64-release.json`（保留 `schemaVersion: 1`、全部 12 项工具链锁与全部 4 项上限），并已同步登记于 [ROADMAP.md](../../ROADMAP.md) 与 [SECURITY.md](../../SECURITY.md)。同时已将 `.review/` 加入 `.gitignore`，确保原始审阅记录不进入发布提交或源码归档。
+
+## 2026-11-19 已执行验证（全部通过）
+
+| 检查项 / 命令 | 结果 | 退出码 | 耗时 | 关键数据与证据 |
+| --- | --- | ---: | ---: | --- |
+| `npm run typecheck` | PASS | 0 | — | `tsc --noEmit` 0 错误 |
+| `npm run check:arch` | PASS | 0 | — | 39 个文件（已删死桩 `pageTurn.ts`），0 error，0 warning |
+| `npm run test:frontend` | PASS | 0 | — | **90/90**（`library` + `reader`，含 `mapError` 搜索前缀及真实 `EpubReader` + `imageInteractions` 滑动提交/取消/陈旧会话红绿用例；source `af422c7c13b9`，已哈希 `tauri.ts`/`EpubReader.tsx`/`reflow.ts`/`imageInteractions.ts`） |
+| `npm run audit:check` | PASS | 0 | — | `678` 行 / `693` 次调用（100% 位于 `#[cfg(test)]`，与 `BACKEND_AUDIT.md` / `TODO.md` 一致） |
+| `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | PASS | 0 | — | 格式无漂移 |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | PASS | 0 | — | **199 passed; 0 failed** |
+| `npm run check:fast` | PASS | 0 | 63.16s | 涵盖上述快速项 + `test:e2e:unit`（16/16 + selftest 5/5+4/4）+ `test:gate`（6/6） |
+| `node epubstart-e2e/scripts/e2e.mjs harness` | PASS | 0 | 39.05s | **8 passed**, 16 skipped, 0 failed |
+| `node epubstart-e2e/scripts/e2e.mjs app` | PASS | 0 | 151.41s | **24/24 passed**（确认 2B 清理零快照/重排/点击区回归） |
+| `npm run tauri -- build --no-bundle --ci -- --locked` | PASS | 0 | 206.18s | 产出新 Windows x64 `v0.2.0` `epub-start.exe` 与 `dist/`（199 modules，4 文件，`666,877 B`） |
+| `npm run tauri -- android build --target aarch64 --ci -- --locked` | PASS | 0 | 213.0s | 产出新 `v0.2.0` `aarch64` `.so`（确认内嵌 `index-Fs1S_QDb.js` 与 `index-QOF-o3S0.css`） |
+| `.\gradlew.bat :app:assembleArm64Release :app:bundleArm64Release :app:lintArm64Release -x rustBuildArm64Release` | PASS | 0 | 449.1s / 160.95s | 清除忽略目录 `main/assets/` 残留旧副本（减包 ~195 KB）；**lint 0 errors, 37 warnings, 1 hint** |
+| 刷新前 `npm run audit:android-release` | FAIL（预期） | 1 | — | 唯一失败项：`distBytes +11.96% > 10%`（APK `+1.39%`、AAB `+1.38%`、Cargo `.so` `+1.93%`、打包 `.so` `+1.79%`） |
+| 刷新后 `npm run audit:android-release` | **PASS** | 0 | 1.63s | 5 项指标 `0.00%`；工具链 12/12 精确匹配；`arm64-v8a` 单 ABI；`AArch64` ELF 0 禁止调试段与禁止 payload |
+
+## 当前候选制品（未正式签名）
+
+| 制品 | 路径 | 字节 | MiB | SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| Windows x64 Release EXE | `src-tauri/target/release/epub-start.exe` | `12,667,904` | `12.081` | `9EC2110761329D1DA7F06DD5F16ED474D880E46649657C0EA9049E54AA6227DF` |
+| Android arm64 Unsigned APK | `src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk` | `11,717,768` | `11.175` | `88D5645EA213A5E1036DC2366F3A16D258D2A4A2959CDEA9313F809561028298` |
+| Android arm64 Release AAB | `src-tauri/gen/android/app/build/outputs/bundle/arm64Release/app-arm64-release.aab` | `11,522,542` | `10.989` | `F864157A8F66EC3F827D2B9EC77C6D8F8E9D6E31D3DD9AF7081CFCE7A7E77284` |
+| Cargo `aarch64` Release `.so` | `src-tauri/target/aarch64-linux-android/release/libepub_start_lib.so` | `13,291,368` | `12.676` | `78AA7549515F46606DE695BF770636CAEB00E05B62EB0A3592D53E36E12ACD31` |
+| APK/AAB 打包 `.so` | `lib/arm64-v8a/libepub_start_lib.so` | `9,111,944` | `8.690` | —（AAB 符号元数据 `12,899,040 B` / `12.301 MiB`，不安装到设备） |
+| 前端 `dist/`（4 文件） | `index.html` (`506`), `epubjs-D4cINunX.js` (`290,232`), `index-Fs1S_QDb.js` (`334,485`), `index-QOF-o3S0.css` (`41,654`) | `666,877` | `0.636` | 内嵌于 `.so` 与 EXE |
+
+- `aapt2 dump badging` 核验：`package: name='com.epubstart.reader' versionCode='2000' versionName='0.2.0'`，`minSdkVersion='24'`，`targetSdkVersion='36'`。
+- 构建副作用核对：Android 交叉编译期间 `tauri_build::build()` 曾覆写 `src-tauri/gen/schemas/acl-manifests.json`（移除桌面 `"dialog"` 键），随后经桌面 `cargo check --manifest-path src-tauri/Cargo.toml` 恢复与 `HEAD` 逐字节一致（SHA-256 `D3EACE193B1E…`，`git diff -- src-tauri/gen/schemas/` 为空），且二次复跑 `npm run audit:android-release` 通过。
+
+## 证据复用、非正式自用记录与待签发项
+
+- **复用有效证据（按 [VERIFICATION.md](../VERIFICATION.md) 第 44 行不重跑）**：B1/B2 Android SAF 持久权限、来源/封面缓存硬上限与 LRU、ENOSPC / SQLite `SQLITE_FULL` / 2 GiB 受控 AVD 压力、V1–V5 数据库迁移回滚（上述 Rust 模块与 `EpubSafPlugin.kt` 自 `v0.1.0` 以来均未改动）；以及 2026-10-09–10-11 Android API 35 AVD 的 PI-01..04 边界记录（[纸与墨重构记录](ui-paper-ink-2026-10-09.md)）。
+- **Windows 运行态快速核验（2026-11-19，用户实测）**：用户于 2026-11-19 直接运行本次新构建的 `v0.2.0` `src-tauri/target/release/epub-start.exe`，确认基本开书与正文阅读正常（“至少能正常看书”）；完整交互冒烟（`SHELF-01` / `READER-01` / `READER-02` / 图片查看器 / 百分号编码路径 EPUB）按用户安排暂缓（“更冒烟的测试之后再说”），诚实记为待后续补测。
+- **2026-11-17 个人自用升级线索（非正式验收）**：维护者已于 2026-11-17 在个人手机上以正式签名原地升级 `c707cca`（`versionName=0.1.0` / `versionCode=1000`）arm64 APK（`target/self-update-20261117/`，保留自 2026-08-24 的应用数据），但未编写运行态检查日志，且早于本次 `v0.2.0` 改动，不替代下方待办冒烟。
+- **正式签发前必完成项**：
+  1. **Windows WebView2 完整交互冒烟（暂缓）**：上述快速核验已确认新 `epub-start.exe` 可正常开书阅读；完整 `SHELF-01`（书架/7日统计/操作面板）、`READER-01`（快速切书）、`READER-02`（字号重排与重启恢复）、图片查看与百分号编码路径 EPUB 冒烟留待后续安排。
+  2. **Android 正式签名与真机冒烟（`NOT_RUN`）**：使用私有正式 release keystore 对 `app-arm64-release-unsigned.apk` 完成 `zipalign`（4-byte / 16 KiB）与 `apksigner` v2/v3 签名，安装到真实 Android 设备验证原地升级（`1000 → 2000`）、触控翻页、章内页码（PI-01）、继续阅读文案（PI-02）、安全区（PI-03）、深浅色系统栏图标（PI-04）、字号滑块实机响应与冷启恢复。
+  3. **Git 提交、打 `v0.2.0` tag、生成源码/校验归档与公开 Release**（均由用户授权/执行）。
+- **明确未覆盖范围（不补勾历史 E5–E11 全矩阵）**：Linux 桌面、iOS、旧 Android 9 全矩阵、固定/混合版式与 RTL/双页完整真机矩阵、长期耗电/性能、早期触控偶发未响应归因及用户原样本 issue #3。
