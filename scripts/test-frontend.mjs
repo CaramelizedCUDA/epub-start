@@ -422,7 +422,14 @@ async function prepareBuild(buildRoot, suites) {
   if (includesReader) {
     const readerStoreSource = await readFile(sourceReaderStorePath, 'utf8');
     sourceHashInput += readerStoreSource;
-    sourceHashInput += await readFile(path.join(repoRoot, 'src/features/reader/engine/reflow.ts'), 'utf8');
+    // Hash production modules transpiled directly by individual reader tests.
+    for (const directRelative of [
+      'features/reader/engine/reflow.ts',
+      'lib/tauri.ts',
+      'features/reader/EpubReader.tsx',
+    ]) {
+      sourceHashInput += directRelative + await readFile(path.join(repoRoot, 'src', directRelative), 'utf8');
+    }
     await writeFile(path.join(sourceRoot, 'stores', 'readerStore.ts'), readerStoreSource);
     await writeFile(path.join(sourceRoot, 'lib', 'tauri.ts'), mockReaderTauriSource);
     await writeFile(
@@ -452,7 +459,6 @@ async function prepareBuild(buildRoot, suites) {
       'features/reader/engine/navigation.ts',
       'features/reader/engine/keyboard.ts',
       'features/reader/engine/imageInteractions.ts',
-      'features/reader/engine/pageTurn.ts',
       'features/reader/engine/pagination.ts',
       'features/reader/settingsPersistence.ts',
       'features/reader/useReadingActivity.ts',

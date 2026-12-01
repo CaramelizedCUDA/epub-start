@@ -11,7 +11,6 @@ import {
 import type { Note, ReadingSettings, ReadingSettingsResult } from '../../types/models';
 import type { TocItem } from 'epubjs';
 import { readingBackground, readingThemeVariables } from './engine/reflow';
-import { createPageTurnController, type PageTurnDirection } from './engine/pageTurn';
 import {
   installImageInteractions,
   type ReaderImageMenuRequest,
@@ -50,9 +49,9 @@ type EditorDraft =
   | { kind: 'new'; selection: SelectionInfo; color: string }
   | { kind: 'edit'; note: Note };
 
+type PageTurnDirection = 'previous' | 'next';
 type PageTurnEffectPhase = 'playing' | 'dragging' | 'settling' | 'canceling';
 interface PageTurnEffect {
-  contentDriven: boolean;
   direction: PageTurnDirection;
   id: number;
   phase: PageTurnEffectPhase;
@@ -127,15 +126,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
   const pageTurnEffectTimerRef = useRef<number | null>(null);
   const pageTurnEffectRef = useRef<PageTurnEffect | null>(null);
   const pageTurnEffectElementRef = useRef<HTMLDivElement | null>(null);
-  const pageTurnControllerRef = useRef<ReturnType<typeof createPageTurnController> | null>(null);
-  useEffect(() => {
-    const controller = createPageTurnController(rendition);
-    pageTurnControllerRef.current = controller;
-    return () => {
-      controller.dispose();
-      if (pageTurnControllerRef.current === controller) pageTurnControllerRef.current = null;
-    };
-  }, [rendition]);
   const [pageTurnEffect, setPageTurnEffect] = useState<PageTurnEffect | null>(null);
 
   const togglePanel = (panel: ReaderPanel) => {
@@ -363,7 +353,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     }
     pageTurnEffectIdRef.current += 1;
     const effect: PageTurnEffect = {
-      contentDriven: false,
       direction,
       id: pageTurnEffectIdRef.current,
       phase: 'playing',
@@ -380,17 +369,11 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     }, PAGE_TURN_EFFECT_MS);
   }, []);
 
-  const restorePageTurnSurfaceImmediately = useCallback(() => {
-    pageTurnControllerRef.current?.reset();
-  }, []);
-
   const updatePageTurnGesture = useCallback((
     direction: PageTurnDirection,
     progress: number,
-    distancePx: number,
   ) => {
     const boundedProgress = Math.max(0, Math.min(1, progress));
-    const contentDriven = pageTurnControllerRef.current?.update(direction, distancePx) ?? false;
     const current = pageTurnEffectRef.current;
     if (!current || current.phase !== 'dragging' || current.direction !== direction) {
       if (pageTurnEffectTimerRef.current !== null) {
@@ -399,7 +382,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       }
       pageTurnEffectIdRef.current += 1;
       const effect: PageTurnEffect = {
-        contentDriven,
         direction,
         id: pageTurnEffectIdRef.current,
         phase: 'dragging',
@@ -410,7 +392,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       return;
     }
     current.progress = boundedProgress;
-    current.contentDriven = contentDriven;
     pageTurnEffectElementRef.current?.style.setProperty(
       '--reader-page-turn-edge-position',
       `${(direction === 'next' ? 1 - boundedProgress : boundedProgress) * 100}%`,
@@ -426,7 +407,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     const effect: PageTurnEffect = { ...current, phase: 'canceling' };
     pageTurnEffectRef.current = effect;
     setPageTurnEffect(effect);
-    pageTurnControllerRef.current?.cancel(PAGE_TURN_GESTURE_CANCEL_MS);
     const effectId = effect.id;
     pageTurnEffectTimerRef.current = window.setTimeout(() => {
       if (pageTurnEffectRef.current?.id !== effectId) return;
@@ -439,7 +419,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
   const commitPageTurnGesture = useCallback((
     direction: PageTurnDirection,
     progress: number,
-    _distancePx: number,
   ) => {
     if (pageTurnEffectTimerRef.current !== null) {
       window.clearTimeout(pageTurnEffectTimerRef.current);
@@ -452,7 +431,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       && current.direction === direction
       ? { ...current, phase: 'settling', progress: boundedProgress }
       : {
-        contentDriven: false,
         direction,
         id: ++pageTurnEffectIdRef.current,
         phase: 'settling',
@@ -461,11 +439,9 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     pageTurnEffectRef.current = effect;
     setPageTurnEffect(effect);
 
-    if (!pageTurnControllerRef.current?.commit(direction, PAGE_TURN_GESTURE_RELEASE_MS)) {
-      // 所有手势提交经同一个 EPUB.js 翻页入口，保持页码和当前 CFI 同步。
-      if (direction === 'previous') prevPage();
-      else nextPage();
-    }
+    // 所有手势提交经同一个 EPUB.js 翻页入口，保持页码和当前 CFI 同步。
+    if (direction === 'previous') prevPage();
+    else nextPage();
 
     const effectId = effect.id;
     pageTurnEffectTimerRef.current = window.setTimeout(() => {
@@ -477,25 +453,22 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
   }, [nextPage, prevPage]);
 
   const handlePreviousPage = useCallback(() => {
-    restorePageTurnSurfaceImmediately();
     prevPage();
     showPageTurnEffect('previous');
-  }, [prevPage, restorePageTurnSurfaceImmediately, showPageTurnEffect]);
+  }, [prevPage, showPageTurnEffect]);
 
   const handleNextPage = useCallback(() => {
-    restorePageTurnSurfaceImmediately();
     nextPage();
     showPageTurnEffect('next');
-  }, [nextPage, restorePageTurnSurfaceImmediately, showPageTurnEffect]);
+  }, [nextPage, showPageTurnEffect]);
 
   useEffect(() => () => {
     if (pageTurnEffectTimerRef.current !== null) {
       window.clearTimeout(pageTurnEffectTimerRef.current);
       pageTurnEffectTimerRef.current = null;
     }
-    restorePageTurnSurfaceImmediately();
     pageTurnEffectRef.current = null;
-  }, [restorePageTurnSurfaceImmediately]);
+  }, []);
 
   // Keyboard navigation
   useEffect(() => {
@@ -594,12 +567,12 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       },
       onPreviousPage: () => { if (isCurrentInteraction()) handlePreviousPage(); },
       onNextPage: () => { if (isCurrentInteraction()) handleNextPage(); },
-      onPageTurnGestureMove: (direction, progress, distance) => {
-        if (isCurrentInteraction()) updatePageTurnGesture(direction, progress, distance);
+      onPageTurnGestureMove: (direction, progress) => {
+        if (isCurrentInteraction()) updatePageTurnGesture(direction, progress);
       },
       onPageTurnGestureCancel: () => { if (isCurrentInteraction()) cancelPageTurnGesture(); },
-      onPageTurnGestureCommit: (direction, progress, distance) => {
-        if (isCurrentInteraction()) commitPageTurnGesture(direction, progress, distance);
+      onPageTurnGestureCommit: (direction, progress) => {
+        if (isCurrentInteraction()) commitPageTurnGesture(direction, progress);
       },
       onToggleNavigation: () => {
         if (isCurrentInteraction()) setIsNavigationVisible((visible) => !visible);
@@ -769,20 +742,6 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     }
   };
 
-  const handleSaveImage = async () => {
-    if (!imageTarget) return;
-    setImageError(null);
-    if (!imageTarget.entryPath) {
-      setImageError('\u8fd9\u5f20\u56fe\u7247\u53ef\u4ee5\u67e5\u770b\uff0c\u4f46\u65e0\u6cd5\u89e3\u6790\u5176 EPUB \u6761\u76ee\u8def\u5f84\uff0c\u56e0\u6b64\u4e0d\u80fd\u5b89\u5168\u5bfc\u51fa\u3002');
-      return;
-    }
-    try {
-      await saveBookImage({ bookId, entryPath: imageTarget.entryPath });
-    } catch (err) {
-      setImageError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const saveImageTarget = async (target: ReaderImageTarget) => {
     setImageError(null);
     if (!target.entryPath) {
@@ -794,6 +753,11 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
     } catch (err) {
       setImageError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleSaveImage = async () => {
+    if (!imageTarget) return;
+    await saveImageTarget(imageTarget);
   };
 
   // Initial settings are required to open the book. Surface their failure here
@@ -858,11 +822,9 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
               ? 'reader-page-turn-effect-dragging'
               : pageTurnEffect.phase === 'settling'
                 ? 'reader-page-turn-effect-settling'
-                  : pageTurnEffect.phase === 'canceling'
-                    ? 'reader-page-turn-effect-canceling'
-                    : 'reader-page-turn-effect-playing'} ${pageTurnEffect.contentDriven
-                      ? 'reader-page-turn-effect-content-driven'
-                      : ''}`}
+                : pageTurnEffect.phase === 'canceling'
+                  ? 'reader-page-turn-effect-canceling'
+                  : ''}`}
             ref={pageTurnEffectElementRef}
             style={{
               '--reader-page-turn-edge-position': `${(pageTurnEffect.direction === 'next' ? 1 - pageTurnEffect.progress : pageTurnEffect.progress) * 100}%`,

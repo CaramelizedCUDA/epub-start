@@ -74,13 +74,6 @@
     opacity: 1;
   }
 
-  /* When the EPUB.js horizontal surface is moving with the finger, keep the
-     hint subordinate to the text instead of making it look like a second
-     independent page layer. */
-  .reader-page-turn-effect-content-driven {
-    opacity: 0.72;
-  }
-
   /* During a swipe the edge layer is controlled by a CSS variable updated
      from pointermove, so the visual never runs ahead of the finger. */
   .reader-page-turn-effect-dragging::before {

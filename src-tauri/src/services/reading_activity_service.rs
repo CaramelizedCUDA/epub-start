@@ -241,29 +241,31 @@ fn get_library_reading_overview_at(
     .map_err(|_| "INTERNAL_ERROR: reading overview query failed".to_string())?;
     let mut bucket_values = vec![0_i64; bucket_definitions.len()];
     for segment in segments {
-        if matches!(period, ReadingOverviewPeriod::Day) {
-            accumulate_day_bucket_values(&segment, range_start_days, &mut bucket_values)?;
-        } else {
-            let segment_day = parse_local_date(&segment.local_date)?;
-            let segment_days = days_from_civil(segment_day.0, segment_day.1, segment_day.2);
-            let index = match period {
-                ReadingOverviewPeriod::Week | ReadingOverviewPeriod::Month => {
-                    segment_days - range_start_days
-                }
-                ReadingOverviewPeriod::Quarter => (segment_days - range_start_days).div_euclid(7),
-                ReadingOverviewPeriod::Day => unreachable!(),
-            };
-            if index >= 0 && (index as usize) < bucket_values.len() {
-                let duration = segment
-                    .confirmed_until_at
-                    .checked_sub(segment.started_at)
-                    .ok_or_else(|| "INTERNAL_ERROR: reading duration overflow".to_string())?;
-                bucket_values[index as usize] = checked_add(
-                    bucket_values[index as usize],
-                    duration,
-                    "reading duration overflow",
-                )?;
+        let index = match period {
+            ReadingOverviewPeriod::Day => {
+                accumulate_day_bucket_values(&segment, range_start_days, &mut bucket_values)?;
+                continue;
             }
+            ReadingOverviewPeriod::Week | ReadingOverviewPeriod::Month => {
+                let segment_day = parse_local_date(&segment.local_date)?;
+                days_from_civil(segment_day.0, segment_day.1, segment_day.2) - range_start_days
+            }
+            ReadingOverviewPeriod::Quarter => {
+                let segment_day = parse_local_date(&segment.local_date)?;
+                (days_from_civil(segment_day.0, segment_day.1, segment_day.2) - range_start_days)
+                    .div_euclid(7)
+            }
+        };
+        if index >= 0 && (index as usize) < bucket_values.len() {
+            let duration = segment
+                .confirmed_until_at
+                .checked_sub(segment.started_at)
+                .ok_or_else(|| "INTERNAL_ERROR: reading duration overflow".to_string())?;
+            bucket_values[index as usize] = checked_add(
+                bucket_values[index as usize],
+                duration,
+                "reading duration overflow",
+            )?;
         }
     }
     let total_reading_ms = bucket_values.iter().try_fold(0_i64, |total, value| {

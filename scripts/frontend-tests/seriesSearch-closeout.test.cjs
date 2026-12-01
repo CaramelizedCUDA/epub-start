@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const Module = require('node:module');
 const path = require('node:path');
+const ts = require('typescript');
 const { test, afterEach } = require('node:test');
 const root = process.env.FRONTEND_TEST_BUILD_DIR;
 if (!root) throw new Error('Run through scripts/test-frontend.mjs --reader');
@@ -74,4 +77,39 @@ test('an interrupted index stops polling and keeps its actionable error', async 
   configure({ getSearchIndexStatus: async () => { polls += 1; return polls === 1 ? status('pending', 'SEARCH_INDEX_INTERRUPTED: retry indexing') : status(); } });
   await assert.rejects(waitForSeriesIndex('series-A', task, () => {}, () => true), /SEARCH_INDEX_INTERRUPTED:/);
   assert.equal(polls, 1);
+});
+
+function loadRealTauri(invoke) {
+  const sourcePath = path.resolve(__dirname, '../../src/lib/tauri.ts');
+  const actual = new Module(sourcePath, module);
+  actual.require = (id) => {
+    if (id === '@tauri-apps/api/core') return { invoke };
+    throw new Error(`Unexpected runtime import: ${id}`);
+  };
+  actual._compile(ts.transpileModule(fs.readFileSync(sourcePath, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, sourcePath);
+  return actual.exports;
+}
+
+for (const expected of [
+  'SEARCH_INDEX_CANCELLED: 索引任务已取消',
+  'SEARCH_INDEX_INTERRUPTED: 启动恢复检测到中断',
+]) {
+  test(`tauri mapError preserves ${expected.split(':')[0]}`, async () => {
+    const { mapError, getSearchIndexStatus } = loadRealTauri(async () => { throw expected; });
+    assert.throws(() => mapError(expected), (err) => err instanceof Error && err.message === expected);
+    await assert.rejects(
+      getSearchIndexStatus({ seriesId: 'series-A' }),
+      (err) => err instanceof Error && err.message === expected,
+    );
+  });
+}
+
+test('tauri mapError sanitizes unknown errors to INTERNAL_ERROR', () => {
+  const { mapError } = loadRealTauri(async () => { throw new Error('unused'); });
+  assert.throws(
+    () => mapError('raw sqlite error: disk I/O'),
+    (err) => err instanceof Error && err.message === 'INTERNAL_ERROR: 操作失败，请重试。',
+  );
 });
