@@ -1,12 +1,12 @@
 # ADR 0005：P3 产物包体预算修订、分阶段依赖白名单与测试语料门禁
 
-- 日期：2026-10-16（P3.0 草案）
-- 状态：Proposed (P3.0 Design Draft — Awaiting User Acceptance; Does Not Unlock P3 Implementation)
+- 日期：2026-10-16（2026-12-02 经两轮审查修订并由用户正式批准）
+- 状态：已接受（Accepted — 2026-12-02 批准；正式解锁 P3.1 TXT 零新增依赖实施，后续各阶段依赖与预算按本表逐段审批）
 - 范围：P3.0 `audit-android-release.mjs` / `release-baselines` 预算拆分策略、分阶段依赖审批矩阵、UnRAR/GPL-3.0 合规红线与多格式验收语料前置
 - 相关规范：[ROADMAP.md](../../ROADMAP.md)、[CONVENTIONS.md](../../CONVENTIONS.md)、[SECURITY.md](../../SECURITY.md)、[docs/VERIFICATION.md](../VERIFICATION.md)、[LICENSE](../../LICENSE)
 
-> [!IMPORTANT]
-> 本 ADR 处于 **Proposed** 草案状态，仅用于 P3.0 设计评审。按 [CONVENTIONS.md](../../CONVENTIONS.md) 第 100–108 行与 [ROADMAP.md](../../ROADMAP.md) 第 119–121 行规定，**任何预算基线放宽或新增依赖均须获得用户明确批准并同步写入 `CONVENTIONS.md` 唯一白名单后方可实施**。
+> [!NOTE]
+> 本 ADR 已于 2026-12-02 获用户正式批准，正式解锁 **P3.1 TXT**（0 新增前端依赖、0 新增 Rust crate）。P3.2–P3.5 的预算基线升级（`schemaVersion: 2`）与新增依赖仍须在进入对应阶段时逐项核准并同步写入 [CONVENTIONS.md](../../CONVENTIONS.md) 唯一白名单。
 
 ## 背景
 
@@ -14,8 +14,8 @@
 
 1. **现有单一 `distBytes` 门禁已被 EPUB v0.2.0 触及，且与 P3 懒加载机制冲突**：
    - `release-baselines/android-arm64-release.json`（`schemaVersion: 1`，记录于 2026-08-22 B2 阶段）规定：`apkBytes <= 40 MiB`、`rustNativeBytes <= 30 MiB`、`distBytes <= 2 MiB (2,097,152 B)`，以及全部 5 项分项相对基线增幅 `relativeGrowthPercent <= 10%`。
-   - `distBytes` 基线为 `595,644 B`（`+10%` 上限为 `655,208 B`）。v0.1.0 时 `dist` 已达 `654,755 B`（`+9.92%`）；纸与墨 UI 重构合并后 `c707cca` 的 `dist` 为 `667,769 B`（`+12.11%`），经 v0.2.0 死代码清理后为 `666,877 B`（`+11.96%`，仍仅为 2 MiB 绝对上限的 `31.8%`），而 APK（`+3.06%`）与打包 `.so`（`+1.79%`）远低于限制。
-   - `scripts/audit-android-release.mjs:489` 将整个 `dist/` 目录所有文件求和为单一 `distBytes`。即便 P3.3 将 `pdfjs-dist`（实测 `pdf.min.mjs` 448 KB + `pdf.worker.min.mjs` 1,235 KB ≈ **1.7 MB min**，另加按需 wasm 94–458 KB）做成动态 `import()` 懒加载、**零进入 EPUB 首屏**，其产物文件依然落盘在 `dist/assets/` 内，必然同时击穿现行 `+10%` 与 `2 MiB` 上限。
+   - 2026-11-19 发布 v0.2.0 时经用户批准，已将 `schemaVersion: 1` 的 `distBytes` 基线由 `595,644 B`（原 `+10%` 上限 `655,208 B`）刷新至 `666,877 B`（纸与墨重构 + 2B 死代码清理后，仅为 `2 MiB` 绝对上限的 `31.8%`），四项上限维持不变；APK 与打包 `.so` 远低于限制。
+   - 但 `scripts/audit-android-release.mjs:489` 仍将整个 `dist/` 目录所有文件求和为单一 `distBytes`。即便 P3.3 将 `pdfjs-dist`（实测 `pdf.min.mjs` 448 KB + `pdf.worker.min.mjs` 1,235 KB ≈ **1.7 MB min**，另加按需 wasm 94–458 KB）做成动态 `import()` 懒加载、**零进入 EPUB 首屏**，其产物文件依然落盘在 `dist/assets/` 内，必然同时击穿现行 `+10%`（相对 `666,877 B` 约 `733.6 KB`）与 `2 MiB` 上限。
 2. **P3.3 PDF 存在旧设备 WebView 79 语法与性能硬风险**：项目保留较低配置/旧系统代表设备（黑鲨 SKW-A0，Android 9 / WebView **79.0.3945.116**，见 `BACKEND_AUDIT.md:234`），这也是 `vite.config.ts` 固定 `build.target="es2019"` 的直接原因（`BACKEND_AUDIT.md:256`）。`pdfjs-dist` v6 为现代 ESM-only 构建，在 WebView 79 的兼容性（是否必须使用 `legacy` 构建）与 200–400 页 PDF 实机内存占用均未实测。
 3. **P3.4 CBR 存在 `GPL-3.0-only` 许可证红线**：本仓库已于 v0.1.0 正式采用 `GPL-3.0-only`（[LICENSE](../../LICENSE)）。RARLAB 官方 UnRAR 许可附带「不得用于重建 RAR 压缩算法 / 不得使软件具备创建 RAR 能力」的使用限制，与 GPL-3.0 第 6/7 条「不得附加额外限制」存在严重许可证冲突风险（此前研究报告初稿称其「与 GPL-3.0 无冲突」的判断需按法律条文修正）。
 4. **多格式测试语料缺失**：当前本地语料目录 `测试文档存放处/` 包含 39 本 EPUB、3 个 TXT（`6.txt`、第五卷、外传）与 1 个多 TXT ZIP（`1-4+外传.zip`），但**尚无任何 PDF、CBZ 或 CBR 真实样本**。
@@ -41,9 +41,9 @@
 
 | 阶段 | 格式 | 规划新增前端依赖 | 规划新增 Rust 依赖 | 解锁前置与审批门禁 |
 | --- | --- | --- | --- | --- |
-| **P3.1** | **TXT** | **0**（零依赖 BOM 优先 + 全流严格 UTF-8 + 原生 `TextDecoder('gb18030'\|'big5'\|'shift_jis')` + 单书持久化编码覆写；仅当补充真实 GBK/Big5/Shift-JIS 语料后自动误判率不可接受时，单独提案 `chardet` ~170 KB 或 Rust `chardetng`） | **0**（同左） | ADR 0002/0003 批准 + V6 迁移与回滚测试 + 补齐真实 GBK/Big5/Shift-JIS 语料 |
+| **P3.1** | **TXT** | **0**（零依赖 BOM 优先 + 全流严格 UTF-8 含终态 flush + 原生 `TextDecoder('gb18030'\|'big5'\|'shift_jis')` + 单书持久化编码覆写；仅当补充真实 GBK/Big5/Shift-JIS 语料后自动误判率不可接受时，单独提案 `chardet` ~170 KB 或 Rust `chardetng`） | **0**（桌面单实例锁亦使用 Rust 标准库 `File::try_lock()`，零新增 crate） | ADR 0002/0003 批准 + V6 外键安全迁移与满载保活/回滚测试 + 补齐真实 GBK/Big5/Shift-JIS 语料 |
 | **P3.2** | **CBZ / 纯图片 ZIP** | **0**（锁定 ADR 0004 路线 1：Rust `ResourceProvider` 按页提供图片，**不采用** JS `DecompressionStream` 或 `@zip.js/zip.js` 439 KB） | **0 新增 crate**（需人工批准更新 `CONVENTIONS.md:107`，将既有 `zip` crate 使用范围从 EPUB 扩展至 CBZ 并抽离共享预算/`name_raw()` 辅助模块；仅在需展示 Windows GBK 中文文件名时评审 `encoding_rs`） | P3.1 完成 + CBZ 真实样本语料 + 专项 ZIP/图片解码安全测试 |
-| **P3.3** | **PDF** | **`pdfjs-dist`**（动态 `import()`；静态同源 Worker，禁止 `blob:`；须实测标准构建 vs `legacy` 构建在黑鲨 Android 9 / WebView 79 上的兼容性；**禁用 `quickjs-eval` 路径**；若使用可选 WASM 编解码器须在壳 CSP 最小追加 `'wasm-unsafe-eval'`） | **0**（若 Web 方案在低端机不达标，另立原生/混合方案评审） | **硬门禁**：在真实旧设备（黑鲨 Android 9 / WebView 79）与主流设备（荣耀 Android 15）完成 200 页数字 PDF + 30–50 MB 扫描 PDF 实机基准测试 + `schemaVersion: 2` 预算批准 + `CONVENTIONS.md` 白名单更新 |
+| **P3.3** | **PDF** | **`pdfjs-dist`**（动态 `import()`；静态同源 Worker，禁止 `blob:`；经 `PDFDataRangeTransport` 消除无 Range 首包；须实测标准构建 vs `legacy` 构建在黑鲨 Android 9 / WebView 79 上的兼容性；**禁用 `quickjs-eval` 路径**；若使用可选 WASM 编解码器须在壳 CSP 最小追加 `'wasm-unsafe-eval'`） | **0**（若因 `ChunkedStream` 全长 backing store 导致低端机内存不达标，另立原生/混合方案如 Android `PdfRenderer` 评审） | **生死硬门禁**：在真实旧设备（黑鲨 Android 9 / WebView 79）与主流设备（荣耀 Android 15）按「文件全长 backing store + 渲染缓冲」真实账本完成 200 页数字 PDF + 30–50 MB 扫描 PDF 实机内存基准测试 + `schemaVersion: 2` 预算批准 + `CONVENTIONS.md` 白名单更新 |
 | **P3.4** | **CBR** | **严禁引入 JS7z（7-Zip WASM）**（含 `GPL-3.0-only` 不兼容的 unRAR 限制条款，且多线程需 COOP/COEP 会破坏 `asset://` 封面） | **严禁引入 RARLAB UnRAR / `unrar-android` / 7-Zip RAR 编解码器**；主选 `libarchive`（`BSD-2-Clause`），观察纯 Rust `rars`（`Apache-2.0`） | **硬门禁**：CBZ 与 PDF 稳定后重新评估；仅允许 `GPL-3.0-only` 兼容的净室只读实现 + 全 ABI `.so` 体积审计；允许经产品评审维持 `FORMAT_NOT_SUPPORTED:` |
 | **P3.5** | **通用 ZIP 分发包** | **0** | **0 新增 crate**（批准既有 `zip` crate 用于受控单层外层分发解包，配合 `name_raw()` 解码与 `__MACOSX`/`._*` 过滤） | P3.1–P3.3 目标处理器与受管理原件生命周期稳定 + 外层 ZIP 专项安全测试（嵌套/符号链接/路径穿越/大小写重名/加密/取消清理） |
 
@@ -87,4 +87,4 @@
 
 - **正向**：EPUB 首屏包体被独立锁死在 `coreDistBytes` 门禁下，不被 P3 懒加载格式拖累；`pdfjs-dist` 在合入前有明确的旧设备（WebView 79）实机否决权；提前拦截了 UnRAR 与 `GPL-3.0-only` 的许可证违规风险；各格式验收样本缺口透明可见。
 - **约束**：P3.3 解锁前必须改造 `scripts/audit-android-release.mjs` 至 `schemaVersion: 2` 并校验首屏静态引用隔离；P3.2/P3.3 开工前需人工补齐本地测试语料并显式签署对应依赖审批。
-- **待用户决策**：(1) 确认 `schemaVersion: 2` 拆分 `coreDistBytes` 与 `lazyFormatDistBytes` 的预算模型；(2) 确认 P3.4 CBR 在 `GPL-3.0-only` 红线下排斥 RARLAB UnRAR（仅允许 GPL 兼容实现或将 CBR 降级为不实现）。
+- **用户签批决策（2026-12-02 已生效）**：(1) 采纳 `schemaVersion: 2` 拆分 `coreDistBytes` 与 `lazyFormatDistBytes` 的预算模型；(2) 确认 P3.4 CBR 在 `GPL-3.0-only` 红线下永久排斥 RARLAB UnRAR 及 7-Zip/JS7z RAR 编解码器（仅允许 GPL 兼容实现或维持 `FORMAT_NOT_SUPPORTED:`）。

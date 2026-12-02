@@ -1,18 +1,18 @@
 # ADR 0004：资源流式/Range 供应、CBZ 解压选型、解码预算与 CSP 安全加固
 
-- 日期：2026-10-16（P3.0 草案）
-- 状态：Proposed (P3.0 Design Draft — Awaiting User Acceptance; Does Not Unlock P3 Implementation)
+- 日期：2026-10-16（2026-12-02 经两轮审查修订并由用户正式批准）
+- 状态：已接受（Accepted — 2026-12-02 批准；解锁 P3.1 真 Range/流式供应与协议/壳 CSP 加固，CBZ/PDF 依赖按阶段门禁推进）
 - 范围：P3.0 `ResourceProvider` 流式/Range 演进、图片/PDF 解码内存预算、ZIP 安全工具抽离、CBZ 解压路线对比与 WebView/协议 CSP 加固
 - 相关规范：[ROADMAP.md](../../ROADMAP.md)、[ARCHITECTURE.md](../../ARCHITECTURE.md)、[SECURITY.md](../../SECURITY.md)、[IPC.md](../../IPC.md)、[CONVENTIONS.md](../../CONVENTIONS.md)
 
-> [!IMPORTANT]
-> 本 ADR 处于 **Proposed** 草案状态，仅用于 P3.0 设计评审，**不解锁 P3 实施或依赖引入**。本文同时记录既有代码缺陷与安全加固缺口，待用户确认后进入实施阶段。
+> [!NOTE]
+> 本 ADR 已于 2026-12-02 获用户正式批准，解锁 P3.1 TXT 所需的真 Range/流式 `ResourceProvider` 及应用壳/协议响应级 CSP 加固。P3.2 CBZ（含 `zip` crate 使用范围扩展审批）与 P3.3 PDF（含实机内存生死门禁与 `pdfjs-dist` 白名单审批）仍按阶段门禁推进。
 
 ## 背景
 
 代码审计揭示现有资源链与安全配置存在四处面向多格式的硬约束：
 
-1. **伪 Range（先整条读入内存再切片）**：`src-tauri/src/formats/capabilities.rs:45-51` 的 `ResourceProvider::read_resource` 返回完整 `ResourceContent { body: Vec<u8>, mime: String }`；`src-tauri/src/protocol/mod.rs:26-38,101` 先将整条资源读入 `Vec<u8>`，再在 `serve_range` 中切片。对 EPUB 内数十 KB 的 XHTML 可接受，但面对 30–100 MB 的大型 PDF（需要真正的字节 `Range` 按需拉取，否则一次请求即分配整本内存或撞 50 MiB 单条目上限）以及连续大尺寸漫画图页完全不可行。
+1. **伪 Range（先整条读入内存再切片）与 PDF 内存边界**：`src-tauri/src/formats/capabilities.rs:45-51` 的 `ResourceProvider::read_resource` 返回完整 `ResourceContent { body: Vec<u8>, mime: String }`；`src-tauri/src/protocol/mod.rs:26-38,101` 先将整条资源读入 `Vec<u8>`，再在 `serve_range` 中切片。对 EPUB 内数十 KB 的 XHTML 可接受，但面对 30–100 MB 的大型 PDF（若不改真 Range，Rust 侧一次请求即分配整本内存或撞 50 MiB 单条目上限）以及连续大尺寸漫画图页完全不可行。同时须实事求是区分**Rust/协议供应层内存**与 **PDF.js Worker 内部后备缓冲**——前者可通过真 Range 做到 O(chunk)，后者仍受 `pdf.js` 内部实现约束（见下文 §1 与 §2 实证修正）。
 2. **ZIP 预算与 MIME 工具耦合在 EPUB 模块内**：ZIP bomb 防护常量（5,000 条目、2 MiB 控制文件、50 MiB 单条目、2 GiB 总解压、200:1 压缩比）与 `mime_for_path` 目前内联在 `src-tauri/src/formats/epub/mod.rs:80-88,826-945`。按 [SECURITY.md](../../SECURITY.md) 第 32 行要求，CBZ/图片 ZIP 与分发 ZIP 必须复用安全原则但**重新评估**专属预算（含单图尺寸/像素/解码内存），不得直接跨模块依赖 `formats::epub::*`。
 3. **CBZ 解压路线二选一**：纯前端路线（自写 EOCD/中央目录 + `File.slice` + `DecompressionStream('deflate-raw')`，兜底 `@zip.js/zip.js` 439 KB）与 Rust 后端路线（复用已批准的 `zip` crate + `ResourceProvider` 经自定义协议按页提供图片）在跨平台兼容（Linux WebKitGTK）、包体、非 UTF-8 文件名与安全预算方面差异显著。
 4. **CSP 与书内脚本防护需补齐深度防御**：`src-tauri/tauri.conf.json:24` 已为应用壳配置 `script-src 'self'`，但缺少显式 `object-src 'none'`、`base-uri 'none'` 与 `worker-src` 声明；`src-tauri/src/protocol/mod.rs` 响应尚未附加响应级 `Content-Security-Policy` 响应头（当前 EPUB iframe 隔离主要依赖 EPUB.js 内置 sandbox，见 [SECURITY.md](../../SECURITY.md) 第 145 行）；此外，P3.3 `pdfjs-dist` 需要独立 Worker 且必须禁用 PDF 内嵌脚本（quickjs/eval），P3.4 JS7z 多线程所需 COOP/COEP 响应头存在破坏现有自定义协议的风险。
@@ -23,10 +23,12 @@
 
 在 P3 解锁后扩展 `src-tauri/src/formats/capabilities.rs` 与 `src-tauri/src/protocol/mod.rs`，保持 `protocol/` 零依赖 `formats::epub::*` 的单向原则：
 
-1. **新增显式 Range 与元数据读取能力**：
+1. **新增显式 Range 与元数据读取能力（严格区分供应层 O(chunk) 与 PDF.js Worker 内存现实）**：
    - `read_resource_meta(reader, entry_path) -> Result<ResourceMeta { total_len: u64, mime: String, supports_range: bool }, String>`
    - `read_resource_range(reader, entry_path, range: ByteRange, max_chunk_bytes: u64) -> Result<ResourceSlice, String>`
-   - 对非压缩的原生流式格式（**PDF、TXT**）：直接对 `Box<dyn ReadSeek>` 执行 `seek(Start(start))` + `take(len)`，做到 **O(chunk) 内存**（单次 Range 请求上限如 4–8 MiB，支持 `pdfjs-dist` 标准的 64 KB–256 KB 分块 Range 拉取，彻底避免整本 50–100 MB PDF 进内存）。
+   - **Rust 供应层（PDF、TXT）**：直接对 `Box<dyn ReadSeek>` 执行 `seek(Start(start))` + `take(len)`，单次 Range 请求受上限约束（如 4–8 MiB），**Rust 端严格保持 O(chunk) 内存**；对 **TXT** 配合前端窗口化分段缓存，可实现**端到端 O(chunk)** 流式读取。
+   - **PDF 受控启动路径（消除无 Range 首包整本拉取）**：经逐行核查 `pdf.js v6.4.299` `fetch_stream.js` 源码，PDF.js 默认 loader 的首次请求是**不带 `Range` 头的普通 GET**（用于探测总长与 Range 能力），直接传入主文档 URL 会触发全文件首包传输。因此 P3.3 **禁止**让 PDF.js 走默认无 Range GET 首包，必须先经元数据接口（`read_resource_meta` / `HEAD`）取得精确 `length`，再通过 **`PDFDataRangeTransport`** 配合 `disableAutoFetch: true`、`disableStream: true` 按 64–256 KB 分块驱动 Range 请求，确保渐进首屏启动且 Rust/IPC 侧永不出现整本缓冲峰值。
+   - **PDF.js Worker 内存现实约束（2026-12-02 源码实证修正——撤销原「PDF 端到端 O(chunk) 内存」主张）**：经逐行核查 `pdf.js v6.4.299` `chunked_stream.js` 源码，其构造函数执行 `super(new Uint8Array(length), ...)`——**即使使用自定义 `PDFDataRangeTransport`，PDF.js Worker 仍会按 PDF 文件全长预分配一块 `Uint8Array` 后备缓冲**。Range 分块加载能缩短首屏时间、省带宽并保住 Rust 侧 O(chunk)，**但无法阻止 Worker 持有整本文件大小的 backing store**（例如 50 MB 扫描 PDF 在 Worker 至少常驻 50 MB，100 MB PDF 至少常驻 100 MB）。因此 PDF 的**受控启动路径**与 **Worker 内存预算**必须分开规定，并在 §2 预算表及 [ADR 0005](0005-p3-bundle-budget-and-dependencies.md) P3.3 旧设备基准中按「文件全长 backing store + 渲染缓冲」重算验收标准。
    - 对压缩归档格式（**EPUB、CBZ**）：单条目仍经 `Read::take(entry_limit)` 受控读取；对 `STORED`（未压缩）图片条目可直接支持零解压 `seek + take`，对 `DEFLATED` 条目受单图字节上限约束并在流式解压后返回。
 2. **协议路由与取消/租约保护**：
    - 保持 `book_id -> SourceLease -> ActiveFormat -> ResourceProvider -> Response` 流转，租约在读取完成前保护缓存不被淘汰，每个并发请求使用独立 `Read + Seek` 句柄。
@@ -39,6 +41,7 @@
 
 | 预算维度 | 规划约束 | 适用格式 | 说明 |
 | --- | --- | --- | --- |
+| **PDF Worker 全长后备缓冲** | 实证约束：`pdf.js` `ChunkedStream` 按 `new Uint8Array(length)` 预分配文件全长后备缓冲；PDF 总内存账本 = **文件全长 backing store + 渲染/解码缓冲**（仅 Rust/IPC 供应层为 O(chunk)） | PDF | P3.3 须在低端目标机按此真实账本实测 30–50 MB 扫描 PDF 峰值内存，评审单文件体积安全阈值；若实测 Web 方案 OOM 不可接受，转向原生/混合渲染（如 Android `PdfRenderer`） |
 | **视口预加载窗口** | 仅保持当前可视页 `±1` 页渲染/解码（连续滚动模式严格虚拟化，视口外销毁 Canvas/释放 `blob:` URL） | PDF、CBZ、CBR | 防止快速翻页累积数十张高分辨率位图爆堆 |
 | **Canvas 显式回收** | 离开窗口立即调用 `pdfPage.cleanup()`、将 `canvas.width = 0; canvas.height = 0` 并移除引用 | PDF | 缓解已知 pdf.js worker/canvas 不回收泄漏（pdf.js #20198） |
 | **缩放与像素封顶** | 渲染倍率与 `maxImagePixels` 按设备 DPR 与可用内存封顶（如单页解码像素上限 ~16–25 MP，禁止无限放大导致 GPU 纹理 OOM） | PDF、CBZ、CBR | 单图超限或损坏时局部降级提示，不崩溃整本书 |
@@ -108,6 +111,6 @@
 
 ## 后果
 
-- **正向**：大 PDF/大 TXT 获得真正的 O(chunk) 字节 Range 流式读取；CBZ 走 Rust `ResourceProvider` 彻底规避旧 WebView 79 与 WebKitGTK 的 `DecompressionStream` 缺失风险，且不增加 439 KB 前端依赖；EPUB/PDF/CBZ 均处于「协议响应 CSP + iframe sandbox + 禁用书内 JS」多层纵深防御下。
-- **约束**：P3.0 后 `formats/capabilities.rs` 需向后兼容地新增 Range 能力方法，并在 `formats/epub/mod.rs` 拆出共享 `archive_budget`/`mime` 工具模块（仅在 P3.2/P3.5 实际需要时抽离，遵守「不预建」原则）。
-- **待用户决策**：确认 P3.2 CBZ 采纳「Rust `ResourceProvider` + 现有 `zip` crate」路线（P3.2 解锁时更新 `CONVENTIONS.md:107` 放行范围）。
+- **正向**：大 TXT 获得端到端 O(chunk) 流式读取；大 PDF 在 Rust/IPC 供应层实现 O(chunk) 真 Range 分块与受控渐进启动（经 `PDFDataRangeTransport` 消除无 Range 首包），同时诚实记录 `pdf.js` Worker 全长 backing store 的真实内存账本；CBZ 走 Rust `ResourceProvider` 彻底规避旧 WebView 79 与 WebKitGTK 的 `DecompressionStream` 缺失风险，且不增加 439 KB 前端依赖；EPUB/PDF/CBZ 均处于「协议响应 CSP + iframe sandbox + 禁用书内 JS」多层纵深防御下。
+- **约束**：P3.0 后 `formats/capabilities.rs` 需向后兼容地新增 Range 能力方法，并在 `formats/epub/mod.rs` 拆出共享 `archive_budget`/`mime` 工具模块（仅在 P3.2/P3.5 实际需要时抽离，遵守「不预建」原则）；P3.3 PDF 必须把低端设备在「文件全长 backing store + 渲染缓冲」下的实机内存表现作为 Web 方案的硬否决门禁。
+- **用户签批决策（2026-12-02 已生效）**：确认 P3.2 CBZ 采纳「Rust `ResourceProvider` + 现有 `zip` crate」路线（P3.2 解锁时更新 `CONVENTIONS.md:107` 放行范围）。

@@ -1,12 +1,12 @@
 # ADR 0002：多格式阅读模型、能力矩阵与通用位置/设置 Schema
 
-- 日期：2026-10-16（P3.0 草案）
-- 状态：Proposed (P3.0 Design Draft — Awaiting User Acceptance; Does Not Unlock P3 Implementation)
-- 范围：P3.0 多格式架构评审（面向 P3.1 TXT、P3.2 CBZ、P3.3 PDF、P3.4 CBR 的统一阅读模型、数据库 V6 迁移草案与前端 Reader 适配边界）
+- 日期：2026-10-16（2026-12-02 经两轮审查修订并由用户正式批准）
+- 状态：已接受（Accepted — 2026-12-02 批准；解锁 P3.1 TXT 实施，P3.2–P3.5 继续按各自阶段/依赖/语料门禁推进）
+- 范围：P3.0 多格式架构评审（面向 P3.1 TXT、P3.2 CBZ、P3.3 PDF、P3.4 CBR 的统一阅读模型、数据库 V6 迁移与前端 Reader 适配边界）
 - 相关规范：[ROADMAP.md](../../ROADMAP.md)、[DATABASE.md](../../DATABASE.md)、[IPC.md](../../IPC.md)、[ARCHITECTURE.md](../../ARCHITECTURE.md)、[CONTEXT.md](../../CONTEXT.md)
 
-> [!IMPORTANT]
-> 本 ADR 处于 **Proposed** 草案状态，仅用于 P3.0 设计评审与决策确认。按 [ROADMAP.md](../../ROADMAP.md) 与 [docs/README.md](../README.md) 规定，本文件**不解锁 P3 实施、不授权修改数据库/IPC 或引入任何新依赖**；只有在用户明确批准并进入 P3.1+ 阶段后，才按本决策同步更新实时契约文档与迁移代码。
+> [!NOTE]
+> 本 ADR 已于 2026-12-02 获用户正式批准（已吸收两轮独立审查意见与全部用户决策），解锁 **P3.1 TXT** 实施及对应实时契约（V6 Schema / IPC / TypeScript 镜像）同步。P3.2 CBZ、P3.3 PDF、P3.4 CBR、P3.5 外层 ZIP 仍受 [ADR 0005](0005-p3-bundle-budget-and-dependencies.md) 各阶段前置门禁与依赖白名单约束，不随本批准提前解锁。
 
 ## 背景
 
@@ -102,7 +102,7 @@ CREATE TABLE book_fixed_page_settings (
 
 - **批注（`notes`）**：
   - 既有 EPUB 批注保留 `cfi_start`、`cfi_end`、`cfi_range` 及 4,096 / 10,000 / 20,000 字符上限与字面纯文本语义。
-  - V6 追加 `anchor_kind`（`'epub_cfi' | 'txt_range' | 'pdf_text_range' | 'page_bookmark'`，默认 `'epub_cfi'`）、`anchor_payload TEXT` 与 `content_revision TEXT`（非 EPUB 批注允许 `cfi_start`/`cfi_end` 为空串或待表重建为可空，实施前须以 V1–V5 升级迁移测试验证）。
+  - **V6 一次性重建 `notes` 表（用户初审确认）**：因 V1 将 `cfi_start` / `cfi_end` 设为 `NOT NULL`（V2 追加可空 `cfi_range`），V6 在同一外键安全迁移规程下重建 `notes` 表，避免后续格式再次表重建：完整保留 `cfi_range` 列，追加 `anchor_kind TEXT NOT NULL DEFAULT 'epub_cfi' CHECK (anchor_kind IN ('epub_cfi', 'txt_range', 'pdf_text_range', 'page_bookmark'))`、`anchor_payload TEXT` 与 `content_revision TEXT`，将 `cfi_start`/`cfi_end` 放宽为可空，并通过表级 `CHECK ((anchor_kind = 'epub_cfi' AND cfi_start IS NOT NULL AND cfi_end IS NOT NULL) OR (anchor_kind IN ('txt_range', 'pdf_text_range', 'page_bookmark') AND anchor_payload IS NOT NULL))` 禁止非 EPUB 批注伪造空串 CFI；全部既有 EPUB 批注行与 `idx_notes_book_id` 原样保留。
   - **范围收敛**：P3.1 TXT 支持文本区间高亮/批注（`txt_range` 起止字符偏移 + 上下文校验摘要）；P3.2 CBZ / P3.4 CBR 不承诺文本高亮（后续按需评估页级书签）；P3.3 PDF 首版**只交付页面阅读**，可靠文本层批注另立后续验收，扫描版 PDF 显式不支持文本批注。
 - **全文搜索（`search_documents` / `SearchResult` — 事务化重建表以解除 EPUB 独占约束）**：
   - 核查现行 V2 迁移（`src-tauri/src/db/migrations.rs:134-147`）可知：`search_documents` 将 `spine_index INTEGER NOT NULL`、`href TEXT NOT NULL` 与 `UNIQUE(book_id, spine_index)` 设为表级硬约束；`search_documents_fts` 为无触发器的外部内容 FTS5 trigram 虚拟表（`content='search_documents', content_rowid='id'`），由 `services/search_service.rs:498,606,769` 显式执行 `INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')` 维护。仅做 `ALTER TABLE ADD COLUMN` **无法**让 TXT 分段或 PDF 页在不伪造 `spine_index`/`href` 的前提下写入。
@@ -164,14 +164,20 @@ INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild');
 
   - 继续沿用 `256 MiB` UTF-8 账面硬预算；TXT 写入 `locator_kind = 'txt_segment'`、`spine_index = NULL`、`href = NULL`（`locator_key` 为分段序号，`locator_payload` 携带字节/字符偏移区间），PDF 写入 `locator_kind = 'pdf_page'`（`locator_key` 为 0 基页码），彻底不伪造 EPUB 字段。
 
-#### 2.4 V6 迁移与回滚测试门禁（进入 P3.1 时必跑）
+#### 2.4 V6 表重建外键安全规程与迁移回滚测试门禁（进入 P3.1 时必跑）
+
+`src-tauri/src/db/migrations.rs:307` 在启动时开启了 `PRAGMA foreign_keys = ON;`，且全库共有 10 张子表引用 `books(id)`（9 张 `ON DELETE CASCADE`、1 张 `ON DELETE SET NULL`）。SQLite 中 `PRAGMA foreign_keys` 在事务内修改无效；若带 `foreign_keys = ON` 直接 `DROP TABLE books`，会触发级联清空全部阅读进度、批注、设置、系列/标签归属与搜索索引，并将 `reading_activity_sessions.book_id` 置空。因此 V6（及后续任何表重建迁移，涵盖 `books`、`notes`、`search_documents`）**必须严格遵循 SQLite 外键安全重建规程**：
+1. **事务外**执行 `PRAGMA foreign_keys = OFF;`，并确保无论后续成功或报错，退出迁移函数前必定恢复 `PRAGMA foreign_keys = ON;`；
+2. 在单一 `BEGIN IMMEDIATE ...` 事务内执行：`CREATE TABLE <name>_v6` → `INSERT INTO <name>_v6 SELECT ...` → `DROP TABLE <name>` → `ALTER TABLE <name>_v6 RENAME TO <name>`（**严禁**将旧表改名为 `*_old`，否则 SQLite 会把子表外键目标改写为指向已删除的旧名）→ 重建全部索引与 `search_documents_fts`；
+3. 在 `COMMIT` 之前执行 `PRAGMA foreign_key_check;`，返回任意行即视为迁移失败并立即 `ROLLBACK`；
+4. `COMMIT` 或 `ROLLBACK` 之后，于事务外恢复 `PRAGMA foreign_keys = ON;`。
 
 所有 V6 迁移必须按既有 V1–V5 标准补齐并完成**红绿自证**：
 1. 空库 V1→V6 建表与幂等重复启动测试。
-2. 含真实 EPUB 图书、CFI 进度、V3/V4 设置、批注、V5 阅读历史与搜索索引的旧库升级到 V6，验证原有 EPUB 数据逐字段原样保留，且 **V5→V6 升级前后 FTS5 trigram 与短词 `LIKE` 查询返回完全一致的命中集合与 `rowid` 对齐**。
-3. 验证非 EPUB 行（`txt_segment` / `pdf_page`）可在 `spine_index = NULL, href = NULL` 下正常写入、检索与按 `book_id` 级联删除，同时 `epub_spine` 缺 `spine_index`/`href` 或重复 `(book_id, locator_kind, locator_key)` 均被约束拒绝。
-4. 在 V6 后段（含 `search_documents_fts` 重建之后）通过 `_migrations` 触发器制造失败，验证 `BEGIN IMMEDIATE ... ROLLBACK` 完整回滚全部 V6 对象且原有 `search_documents`、`search_documents_fts` 与旧库完全可读，并通过临时破坏回滚证明断言可变红。
-5. 删书外键级联测试覆盖新增的 `book_fixed_page_settings` 与重建后的 `search_documents`。
+2. **满载数据 V5→V6 保活升级测试**：构造同时包含真实 EPUB 图书、`reading_progress`、`notes`、`book_reading_settings`、`book_series`、`book_tags`、`search_documents`、`search_index_state`、`book_reading_state` 与 `reading_activity_sessions` 的旧库升级到 V6，验证全部子表零级联丢失、`reading_activity_sessions.book_id` 未被置空、原有 EPUB 数据逐字段原样保留，且 **V5→V6 升级前后 FTS5 trigram 与短词 `LIKE` 查询返回完全一致的命中集合与 `rowid` 对齐**。
+3. 验证非 EPUB 行（`txt_segment` / `pdf_page`）可在 `spine_index = NULL, href = NULL` 下正常写入、检索与按 `book_id` 级联删除；验证非 EPUB 批注（`txt_range`）可在 `cfi_start = NULL, cfi_end = NULL` 下正常写入；同时验证 `epub_spine` 缺 `spine_index`/`href`、`epub_cfi` 批注缺 CFI 或重复 `(book_id, locator_kind, locator_key)` 均被约束拒绝。
+4. 在 V6 后段（含 `search_documents_fts` 重建之后）通过 `_migrations` 触发器制造失败，验证 `BEGIN IMMEDIATE ... ROLLBACK` 完整回滚全部 V6 对象、`PRAGMA foreign_keys` 已恢复为 `ON` 且原有 `books`/`notes`/`search_documents`/`search_documents_fts` 完全可读，并通过临时破坏回滚证明断言可变红。
+5. 删书外键级联测试覆盖新增的 `book_fixed_page_settings` 与重建后的 `notes`、`search_documents`。
 
 ### 3. 前端 Reader Host 与格式引擎适配边界（延至 P3.1 第一步实施）
 
@@ -194,8 +200,8 @@ App.tsx (按 book.format 分派，不再硬编码 epubRootUrl / <EpubReader>)
 - **禁止仅做 4–8 KB 前缀 UTF-8 嗅探**：Probe A 证实，仅检前 8 KB 会在「超过 8 KB ASCII 头部 + 后续 GBK 正文」及后段损坏 UTF-8 样本上误判为 `utf-8`。
 - **必须采用「BOM 优先 → 全流严格 UTF-8 → 回退」**：
   1. **BOM 优先**：先检 `EF BB BF`（UTF-8）、`FF FE`（UTF-16LE）、`FE FF`（UTF-16BE）——Probe A 在仓库真实语料中发现 **2/9 个文件名标着 `utf-8.txt` 的文件实际是 UTF-16LE+BOM**，跳过 BOM 检查会直接导致乱码。
-  2. **全流严格 UTF-8**：无 BOM 时以 `TextDecoder('utf-8', { fatal: true })` 流式分块（`stream: true`）校验；若遇首个非法 UTF-8 字节序列，则转入回退解码。
-  3. **多编码回退与单书持久化覆写（零新增依赖首选）**：Probe A 证实，简单的两路 `UTF-8 → gb18030` 对 Big5 与 Shift-JIS 均存在 **100% 静默误判**（约 97% 字符乱码且几乎不产生 `U+FFFD`）。由于浏览器/WebView 原生 `TextDecoder` 已内建 `utf-8`、`utf-16le`、`utf-16be`、`gb18030`、`gbk`、`big5`、`shift_jis`（Chromium/Android WebView 38+、WebKit 10.1+ 均支持），P3.1 零依赖方案必须将「BOM 优先 + 全流严格 UTF-8 + `gb18030` 默认回退」与**单书持久化手动编码覆写**（`auto | utf-8 | gb18030 | big5 | shift_jis | utf-16le | utf-16be`）绑定，且修改编码覆写时同步更新 `content_revision` 使旧 `txt_anchor` 显式失效/重新定位。
+  2. **全流严格 UTF-8（含终态 flush）**：无 BOM 时以 `TextDecoder('utf-8', { fatal: true })` 流式分块（`stream: true`）校验，并在全部字节喂完后**必须追加一次不带 `stream` 的终态 `decoder.decode()` flush**，否则末字节截断在多字节字符中间（如尾字节 `0xC3`）会被 `stream: true` 静默吞掉而误判为合法 UTF-8（已于 2026-11-30 用 Node 实测复现）。若任意分块或终态 flush 抛出解码错误，则转入回退解码。P3.1 编码回归必须覆盖末字符不完整的截断样本。
+  3. **多编码回退与单书持久化覆写（零新增依赖，用户初审确认）**：Probe A 证实，简单的两路 `UTF-8 → gb18030` 对 Big5 与 Shift-JIS 均存在 **100% 静默误判**（约 97% 字符乱码且几乎不产生 `U+FFFD`）。由于浏览器/WebView 原生 `TextDecoder` 已内建 `utf-8`、`utf-16le`、`utf-16be`、`gb18030`、`gbk`、`big5`、`shift_jis`（Chromium/Android WebView 38+、WebKit 10.1+ 均支持），P3.1 采用零依赖方案：将「BOM 优先 + 全流严格 UTF-8（含终态 flush）+ `gb18030` 默认回退」与**单书持久化手动编码覆写**（`auto | utf-8 | gb18030 | big5 | shift_jis | utf-16le | utf-16be`）绑定。修改编码覆写时必须同步完成两项失效联动：(a) 更新 `content_revision` 使旧 `txt_anchor` 显式失效/重新定位；(b) 将当前生效 `encoding` 与 `content_revision` 一并纳入 `search_index_state.fingerprint_json`，确保切换编码后自动判定全文搜索索引过期并触发重建，避免残留旧编码乱码索引。
   4. **可选探测依赖门禁**：仅当补充真实 GBK/Big5/Shift-JIS 网文语料后自动误判率在产品上不可接受时，才按 [CONVENTIONS.md](../../CONVENTIONS.md) 提案评估 `chardet`（~170 KB）或 Rust `chardetng`。
 
 ### 5. Probe A 实测依据（TXT 编码与流式分块探针）
@@ -226,5 +232,5 @@ App.tsx (按 book.format 分派，不再硬编码 epubRootUrl / <EpubReader>)
 ## 后果
 
 - **正向**：既有 V1–V5 EPUB 数据、CFI 进度、批注、阅读设置和 B4 阅读历史零破坏；UI 消费能力声明而非分散的格式分支；Reader 适配层在 P3.1 落地时立即由 EPUB + TXT 双格式验证。
-- **约束**：V6 迁移增加 `location_kind`/`location_payload` 与固定页设置两张表，所有读写必须经 Rust 强类型校验与 `BEGIN IMMEDIATE` 事务，并补齐回滚红绿测试；PDF 首版不承诺文本搜索/批注，扫描版 PDF 显式声明不支持。
-- **待用户决策**：(1) TXT 对 Big5/Shift-JIS 采用「零依赖自动(UTF-8/UTF-16/GB18030) + 手动编码切换」还是引入编码探测库；(2) `notes` 非 EPUB 锚点是否在 V6 一并建表，还是仅在 P3.1 TXT 先覆盖 `txt_range`。
+- **约束**：V6 迁移增加 `location_kind`/`location_payload`、固定页设置两张表并重建 `notes` 与 `search_documents`（含外键安全规程），所有读写必须经 Rust 强类型校验与 `BEGIN IMMEDIATE` 事务，并补齐满载数据保活与回滚红绿测试；TXT 编码切换须同时失效进度锚点与搜索索引指纹；PDF 首版不承诺文本搜索/批注，扫描版 PDF 显式声明不支持。
+- **用户签批决策（2026-12-02 已生效）**：(1) TXT 采用零依赖自动检测（BOM 优先 → 全流严格 UTF-8 含终态 flush → `gb18030` 回退）+ 单书手动编码覆写；(2) `notes` 非 EPUB 锚点在 V6 一次性建表重建，避免后续二次表重建。

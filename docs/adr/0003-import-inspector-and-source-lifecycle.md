@@ -1,12 +1,12 @@
 # ADR 0003：ImportInspector、FormatRegistry 与来源/受管理原件生命周期
 
-- 日期：2026-10-16（P3.0 草案）
-- 状态：Proposed (P3.0 Design Draft — Awaiting User Acceptance; Does Not Unlock P3 Implementation)
+- 日期：2026-10-16（2026-12-02 经两轮审查修订并由用户正式批准）
+- 状态：已接受（Accepted — 2026-12-02 批准；解锁 P3.1 TXT 统一导入契约与桌面单实例锁，P3.2/P3.5 仍按阶段门禁推进）
 - 范围：P3.0 导入检查管线、多格式 IPC 契约演进、外层 ZIP 受管理原件策略与 Android SAF 目录树边界
 - 相关规范：[ROADMAP.md](../../ROADMAP.md)、[ARCHITECTURE.md](../../ARCHITECTURE.md)、[DATABASE.md](../../DATABASE.md)、[IPC.md](../../IPC.md)、[CONVENTIONS.md](../../CONVENTIONS.md)、[CONTEXT.md](../../CONTEXT.md)、[SECURITY.md](../../SECURITY.md)
 
-> [!IMPORTANT]
-> 本 ADR 处于 **Proposed** 草案状态，仅用于 P3.0 设计评审。按 [CONVENTIONS.md](../../CONVENTIONS.md) 与 [IPC.md](../../IPC.md)，在 P3 解锁并获人工批准前，**严禁新增 `ImportInspector` 占位实现、`BookFormat::Zip`、外层归档导入入口或修改现有 Phase 1 Command**。
+> [!NOTE]
+> 本 ADR 已于 2026-12-02 获用户正式批准，解锁 **P3.1 TXT** 所需的 `ImportInspector`（EPUB/TXT 识别，其余归档稳定拒绝）、统一多格式导入 Command 族与桌面单实例锁。严禁定义 `BookFormat::Zip`；外层分发 ZIP 解包（P3.5）与图片 ZIP 漫画导入（P3.2）在各自阶段解锁前继续返回 `FORMAT_NOT_SUPPORTED:`。
 
 ## 背景
 
@@ -57,12 +57,19 @@ SelectedSource（桌面路径 / Android SAF 单文档 / 未来 P4 远程受控�
    - **暂存隔离**：解包与内容校验先在 `$APPDATA/import-staging/<task_id>/` 完成；**暂存路径严禁写入 `books.source_locator`**。
    - **阶段 1（落盘前写意图日志）**：在将文件从暂存目录移入 `$APPDATA/managed-originals/<book_id>.<ext>` **之前**，先在 SQLite 追加的 `pending_managed_imports` 意图日志表写入一条已提交记录（`id`、`book_id`、限定为受管理目录直接子路径的 `target_rel_path`、`staging_rel_path`、`created_at`）。
    - **阶段 2（原子落盘 + 原子提交入库）**：执行从暂存文件到 `$APPDATA/managed-originals/<book_id>.<ext>` 的同文件系统原子 `rename` + 目录 `sync`；随后在单一 `BEGIN IMMEDIATE` 事务中插入 `books` 行（通过追加迁移合法扩展 `source_kind = 'managed_original'`）并**原子删除**对应的 `pending_managed_imports` 意图行。
-   - **确定性启动对账（仅清扫明确未提交的意图项，严禁盲扫 `managed-originals/`）**：应用启动时，**仅在数据库正常打开且通过一致性/迁移检查之后**，扫描 `pending_managed_imports` 表（以及残留的 `$APPDATA/import-staging/` 目录）：
+   - **确定性启动对账（仅清扫明确未提交的意图项，严禁盲扫 `managed-originals/`）**：应用启动时，**仅在取得单实例排他锁、数据库正常打开且通过一致性/迁移检查之后**，扫描 `pending_managed_imports` 表（以及残留的 `$APPDATA/import-staging/` 目录）：
      - 若意图行对应的 `book_id` 在一致性快照的 `books` 表中**不存在**（说明在 `rename` 后、`books` 提交前崩溃或事务回滚），则仅删除该意图行明确登记且校验位于 `$APPDATA/managed-originals/` 内的 `target_rel_path` 文件及其暂存副本，再删除意图行；
      - 若 `book_id` **已存在**于 `books` 表中，则保留受管理原件不动，仅清理多余的意图行与暂存副本；
      - **安全红线**：**严禁对 `$APPDATA/managed-originals/` 执行无日志依据的盲目目录清扫**（尤其当数据库损坏、不可读或迁移未完成时），确保任何已提交的用户唯一原件绝不会被误删。
-   - **绝对不进入可淘汰缓存**：`$APPDATA/managed-originals/` 独立于 `source_cache_entries`（512 MiB 硬上限）和 896 MiB 可重建缓存预算，**禁止 LRU 淘汰或自动清理删除用户唯一副本**；仅当用户显式调用 `delete_book` 时与数据库行一致清理。
-3. **多候选逐项事务语义**：多书分发包导入按每个候选独立事务提交，单本失败或超预算不影响其他有效候选，返回逐项成功/失败明细供 UI 展示。
+   - **绝对不进入可淘汰缓存**：`$APPDATA/managed-originals/` 独立于 `source_cache_entries`（512 MiB 硬上限）和 896 MiB 可重建缓存预算，**禁止 LRU 淘汰或自动清理删除用户唯一副本**；仅当用户显式调用 `delete_book` 时通过下方对称删除协议清理。
+   - **对称可恢复删除协议（两阶段删除意图日志）**：为闭合 `delete_book` 在「SQLite 删行提交后、磁盘文件删除前」崩溃留下的孤儿原件窗口，对称引入 `pending_managed_deletions` 意图日志表（`id`、`book_id`、限定为 `$APPDATA/managed-originals/` 直接子路径的 `target_rel_path`、`created_at`）：
+     - 用户删除 `source_kind = 'managed_original'` 图书时，在**同一 `BEGIN IMMEDIATE` 事务**内先写入 `pending_managed_deletions` 意图行、再删除 `books` 行（级联清理关联表）并 `COMMIT`；
+     - 事务提交后再删除磁盘原件（忽略 `NotFound`），删除成功后清除对应意图行；
+     - 启动对账在确认单实例排他与数据库健康后，扫描 `pending_managed_deletions`（核对 `book_id` 已不在 `books` 表且路径合法位于 `$APPDATA/managed-originals/` 直接子路径下），补删残留文件并清除意图行。崩溃既不会产生悬空书目，也不会永久残留孤儿大文件。
+3. **进程级单实例限定（消除多实例启动对账竞态，零新增依赖）**：
+   - 核查现行实现确认：Android 端已在 `AndroidManifest.xml` 声明 `android:launchMode="singleTask"` 并由系统保证单进程；但桌面端（Windows / Linux）`src-tauri/src/lib.rs` 当前未施加单实例限制，双开会导致第二实例共用同一 `$APPDATA` 数据库，并在第一实例处于「`rename` 完成、SQLite `books` 未提交」窗口时由第二实例启动对账误删活跃导入原件。
+   - **决策（用户初审确认：限定单实例，不做多实例并发租约方案）**：桌面端在 `lib.rs` 启动路径中、**早于打开 SQLite、执行迁移及运行任何启动对账之前**，对 `$APPDATA/.instance.lock` 获取操作系统独占文件锁（直接使用 Rust 1.89+ 标准库 `std::fs::File::try_lock()`，当前工具链 Rust 1.97.1 已实证可用，**零新增依赖**；锁文件句柄由 `AppState` 持有，正常退出或进程崩溃均由操作系统内核自动释放，无陈旧锁文件问题）。若返回 `TryLockError::WouldBlock`，第二实例立即以明确提示退出，严禁访问数据库、`managed-originals/` 或 `import-staging/`。若后续需要「桌面双开时自动唤起聚焦已有窗口」体验，再单独按 [CONVENTIONS.md](../../CONVENTIONS.md) 白名单提案评估 `tauri-plugin-single-instance`。
+4. **多候选逐项事务语义**：多书分发包导入按每个候选独立事务提交，单本失败或超预算不影响其他有效候选，返回逐项成功/失败明细供 UI 展示。
 
 ### 3. 多格式 IPC 契约演进（严守 Phase 1 向后兼容）
 
@@ -75,7 +82,7 @@ SelectedSource（桌面路径 / Android SAF 单文档 / 未来 P4 远程受控�
 | `commit_import_candidates` | 接受 `inspection_id` 与用户确认的候选 ID 及选项（如图片 ZIP 确认按 `cbz` 导入、TXT 编码覆写），逐项事务导入并返回逐项结果（`imported: Book[]`、`failed: ImportCandidateFailure[]`）；取消或结束后清理暂存并尽力释放未采纳的 Android SAF 权限 | P3.1+ |
 | `cancel_import_inspection` | 取消进行中的大归档检查/解包并清理私有暂存 | P3.5 |
 
-- 既有 `select_epub_sources` 与 `import_book` 在过渡期内保持原签名与行为，保障既有 EPUB 测试与前端回退路径稳定；待全部调用方迁移完成后再单独评审是否废弃。
+- 既有 `select_epub_sources` 与 `import_book` 在过渡期内保持原签名与行为，保障既有 EPUB 测试与前端回退路径稳定；待全部调用方迁移完成后再单独评审是否废弃。P3.1 TXT 起直接走上述统一新契约（单候选无歧义时前端自动提交以减少额外弹窗摩擦，用户初审确认）。
 - `relocate_book` 同步扩展各格式的内容身份校验规则（不再假定所有格式都有 OPF `package_identifier`：TXT/PDF/CBZ/CBR 在元数据不完整时使用内容哈希/结构指纹而非仅凭文件名关联）。
 
 ### 4. Android SAF 目录树与散图文件夹严格隔离（P3.2 专项边界）
@@ -91,5 +98,5 @@ SelectedSource（桌面路径 / Android SAF 单文档 / 未来 P4 远程受控�
 ## 后果
 
 - **正向**：EPUB 永远不会被通用 ZIP 检查误拆；用户从外层分发 ZIP 导入的图书受「受管理原件」保护，不会被缓存 LRU 意外淘汰；Phase 1 EPUB IPC 契约零破坏；Android 单文档 SAF 与目录树 SAF 权限模型清晰隔离。
-- **约束**：需要新增 `$APPDATA/import-staging/`、`$APPDATA/managed-originals/` 目录管理与 `pending_managed_imports` 两阶段意图日志及确定性启动对账（禁止盲扫受管理目录）；V6（或 P3.5 追加迁移）需在 `books.source_kind` 的 `CHECK` 约束中通过表重建合法追加 `'managed_original'`（不能改写 V1）。
-- **待用户决策**：(1) 确认外层分发 ZIP 采纳「受管理原件（方案 B）」；(2) P3.1 单文件 TXT 导入阶段是否直接走 `select_import_sources` + `inspect_import_sources` + `commit_import_candidates` 统一新契约（单候选无歧义时前端可一步自动提交，减少额外弹窗摩擦）。
+- **约束**：需要新增 `$APPDATA/import-staging/`、`$APPDATA/managed-originals/` 目录管理、`pending_managed_imports` / `pending_managed_deletions` 两阶段意图日志与确定性启动对账（禁止盲扫受管理目录），并在桌面端启动时先获取 `$APPDATA/.instance.lock` 独占文件锁（单实例限定）。V6（或 P3.5 追加迁移）在 `books.source_kind` 的 `CHECK` 约束中通过表重建合法追加 `'managed_original'`（不能改写 V1），**必须严格执行 [ADR 0002](0002-multi-format-model-and-locations.md) §2.4 外键安全重建规程**（事务外 `PRAGMA foreign_keys = OFF`、`CREATE books_v6 -> INSERT -> DROP books -> ALTER RENAME`、提交前 `PRAGMA foreign_key_check` 归零、事务外恢复 `PRAGMA foreign_keys = ON`，并由含已填充 `reading_progress`/`notes`/`book_reading_settings`/`book_series`/`book_tags`/`reading_activity_sessions` 的 V5→V6 保活测试验证零级联删除）。
+- **用户签批决策（2026-12-02 已生效）**：(1) 外层分发 ZIP 采纳「受管理原件（方案 B）」，同步吸收删除对称意图日志，并以桌面单实例锁（`File::try_lock()`）而非多实例并发租约消除对账竞态；(2) P3.1 单文件 TXT 直接采用 `select_import_sources` + `inspect_import_sources` + `commit_import_candidates` 统一新契约（单候选无歧义一步自动提交）。
