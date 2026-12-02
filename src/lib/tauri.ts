@@ -8,6 +8,8 @@ import type {
   BookSeries,
   BookSummary,
   BookTag,
+  CommitImportResult,
+  ImportInspectionResult,
   Note,
   ReadingProgress,
   ReadingSettings,
@@ -20,6 +22,7 @@ import type {
   Series,
   Tag,
   TagGroup,
+  TxtBookEncodingState,
   SearchIndexStatus,
   SearchResult,
   SearchTaskStatus,
@@ -29,10 +32,14 @@ import type {
   SelectedSource,
   OpenBookResult,
   ImportBookArgs,
+  InspectImportSourcesArgs,
+  CommitImportCandidatesArgs,
   OpenBookArgs,
   RelocateBookArgs,
   GetReadingProgressArgs,
   SaveReadingProgressArgs,
+  SaveReadingLocationArgs,
+  SetTxtBookEncodingArgs,
   SaveBookImageArgs,
   DeleteBookArgs,
   BookIdArgs,
@@ -101,6 +108,36 @@ export async function selectEpubSources(): Promise<SelectedSource[]> {
 
 export async function importBook(args: ImportBookArgs): Promise<Book> {
   return invoke<Book>('import_book', args).catch(mapError);
+}
+
+// P3.1 multi-format import & reading commands:
+
+export async function selectImportSources(): Promise<SelectedSource[]> {
+  return invoke<SelectedSource[]>('select_import_sources').catch(mapError);
+}
+
+export async function inspectImportSources(
+  args: InspectImportSourcesArgs,
+): Promise<ImportInspectionResult> {
+  return invoke<ImportInspectionResult>('inspect_import_sources', args).catch(mapError);
+}
+
+export async function commitImportCandidates(
+  args: CommitImportCandidatesArgs,
+): Promise<CommitImportResult> {
+  return invoke<CommitImportResult>('commit_import_candidates', args).catch(mapError);
+}
+
+export async function saveReadingLocation(
+  args: SaveReadingLocationArgs,
+): Promise<ReadingProgress> {
+  return invoke<ReadingProgress>('save_reading_location', args).catch(mapError);
+}
+
+export async function setTxtBookEncoding(
+  args: SetTxtBookEncodingArgs,
+): Promise<TxtBookEncodingState> {
+  return invoke<TxtBookEncodingState>('set_txt_book_encoding', args).catch(mapError);
 }
 
 export async function listBooks(): Promise<BookSummary[]> {

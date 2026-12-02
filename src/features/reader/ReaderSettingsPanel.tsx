@@ -1,10 +1,16 @@
 // 设置展示与保存分开：父组件继续负责即时预览、300ms 防抖、重试和全局/单书合并。
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ReadingSettings } from '../../types/models';
+import type { ReadingSettings, TxtBookEncodingState, TxtEncodingOverride } from '../../types/models';
 
 export type NumericSettingKey = {
   [K in keyof ReadingSettings]: ReadingSettings[K] extends number ? K : never
 }[keyof ReadingSettings];
+
+export interface TxtEncodingSettingControl {
+  state: TxtBookEncodingState;
+  switching: boolean;
+  onChange: (override: TxtEncodingOverride) => void;
+}
 
 interface ReaderSettingsPanelProps {
   draft: ReadingSettings;
@@ -12,6 +18,7 @@ interface ReaderSettingsPanelProps {
   hasBookOverride: boolean;
   saving: boolean;
   error: string | null;
+  txtEncoding?: TxtEncodingSettingControl | null;
   onScope: (scope: 'global' | 'book') => void;
   onDraft: (draft: ReadingSettings) => void;
   onNumeric: (key: NumericSettingKey, value: number, persist: boolean) => void;
@@ -31,7 +38,7 @@ const THEMES: Array<{ value: ReadingSettings['theme']; label: string; swatch: st
 ];
 const SETTING_ROW = 'flex min-h-12 items-center justify-between gap-3 border-b border-line py-1';
 
-export function ReaderSettingsPanel({ draft, scope, hasBookOverride, saving, error, onScope, onDraft, onNumeric, onClearOverride }: ReaderSettingsPanelProps) {
+export function ReaderSettingsPanel({ draft, scope, hasBookOverride, saving, error, txtEncoding, onScope, onDraft, onNumeric, onClearOverride }: ReaderSettingsPanelProps) {
   const scopeDescriptionId = useId();
   const linePreset = LINE_PRESETS.some(([value]) => Number(value) === draft.line_height_multiplier) ? String(draft.line_height_multiplier) : '';
   // 四个真实边距必须同时命中预设；不能把不对称或精确自定义数值冒充“标准”。
@@ -94,6 +101,23 @@ export function ReaderSettingsPanel({ draft, scope, hasBookOverride, saving, err
           <SettingLabel label="翻页方式" />
           <SettingSegments label="翻页方式" value={draft.flow} options={[['paginated', '分页'], ['scrolled', '滚动']]} onChange={(value) => onDraft({ ...draft, flow: value as ReadingSettings['flow'] })} />
         </div>
+        {txtEncoding && (
+          <SettingSelect
+            label="文本编码"
+            value={txtEncoding.state.encoding_override}
+            disabled={txtEncoding.switching}
+            onChange={(value) => txtEncoding.onChange(value as TxtEncodingOverride)}
+            options={[
+              ['auto', `自动（${txtEncoding.state.detected_encoding.toUpperCase()}）`],
+              ['utf-8', 'UTF-8'],
+              ['gb18030', 'GB18030 / GBK'],
+              ['big5', 'Big5（繁体）'],
+              ['shift_jis', 'Shift-JIS（日文）'],
+              ['utf-16le', 'UTF-16LE'],
+              ['utf-16be', 'UTF-16BE'],
+            ]}
+          />
+        )}
       </section>
       {/* 基础预设不替代精确输入：所有原有数值、单位和范围仍可在更多排版中编辑。 */}
       <details>
@@ -136,11 +160,11 @@ function SettingSegments({ label, value, options, onChange }: { label: string; v
   );
 }
 
-function SettingSelect({ label, value, options, onChange }: { label: string; value: string; options: Array<[string, string]>; onChange: (value: string) => void }) {
+function SettingSelect({ label, value, options, disabled = false, onChange }: { label: string; value: string; options: Array<[string, string]>; disabled?: boolean; onChange: (value: string) => void }) {
   return (
     <label className={SETTING_ROW}>
       <span className="shrink-0 text-base">{label}</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)} className="min-h-11 max-w-[65%] rounded-lg border border-transparent bg-transparent px-2 text-right text-ink outline-none focus:border-accent">
+      <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="min-h-11 max-w-[65%] rounded-lg border border-transparent bg-transparent px-2 text-right text-ink outline-none focus:border-accent disabled:opacity-50">
         {options.map(([optionValue, optionLabel]) => <option key={optionValue} value={optionValue} className="bg-surface text-ink">{optionLabel}</option>)}
       </select>
     </label>

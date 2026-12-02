@@ -20,7 +20,7 @@ export type LibrarySection = 'library' | 'series' | 'search' | 'notes' | 'tags' 
 interface BookShelfProps {
   activeSection: LibrarySection;
   onSectionChange: (section: LibrarySection) => void;
-  onOpenBook: (book: BookSummary, initialHref?: string) => void;
+  onOpenBook: (book: BookSummary, initialHref?: string, initialCharOffset?: number) => void;
   readerError: string | null;
   onDismissReaderError: () => void;
 }
@@ -223,7 +223,7 @@ export function BookShelf({
               </>}
               <button type="button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? '退出全屏' : '全屏'} title={isFullscreen ? '退出全屏' : '全屏'} aria-pressed={isFullscreen} className="desktop-fullscreen-control hidden h-10 md:grid w-10 place-items-center border border-line text-lg leading-none text-muted transition hover:border-accent hover:bg-surface hover:text-accent focus:outline-none focus:ring-2 focus:ring-accent">⛶</button>
               {mainSection === 'library' && (
-                <button type="button" onClick={() => void importFromDialog()} disabled={isLoading} aria-label="导入 EPUB" title="导入 EPUB" className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
+                <button type="button" onClick={() => void importFromDialog()} disabled={isLoading} aria-label="导入书籍（EPUB / TXT）" title="导入书籍（EPUB / TXT）" className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
               )}
             </div>
           </header>

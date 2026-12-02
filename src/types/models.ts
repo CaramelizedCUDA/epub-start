@@ -2,8 +2,31 @@
 // All field names use snake_case to match Rust #[serde(rename_all = "snake_case")].
 
 export type BookFormat = 'epub' | 'txt' | 'pdf' | 'cbz' | 'cbr';
-export type SourceKind = 'desktop_path' | 'android_content_uri';
+export type SourceKind = 'desktop_path' | 'android_content_uri' | 'managed_original';
 export type BookStatus = 'available' | 'missing' | 'error';
+export type ReadingModel = 'reflowable' | 'fixed_page';
+export type TxtEncodingOverride = 'auto' | 'utf-8' | 'gb18030' | 'big5' | 'shift_jis' | 'utf-16le' | 'utf-16be';
+export type TxtEffectiveEncoding = Exclude<TxtEncodingOverride, 'auto'>;
+export type NoteAnchorKind = 'epub_cfi' | 'txt_range' | 'pdf_text_range' | 'page_bookmark';
+export type ReadingLocationKind = 'epub_cfi' | 'txt_anchor' | 'fixed_page';
+
+export interface FormatCapabilities {
+  reading_model: ReadingModel;
+  toc: boolean;
+  search: boolean;
+  notes: boolean;
+  encoding_override: boolean;
+  image_export: boolean;
+}
+
+export interface TxtBookEncodingState {
+  book_id: string;
+  encoding_override: TxtEncodingOverride;
+  detected_encoding: TxtEffectiveEncoding;
+  effective_encoding: TxtEffectiveEncoding;
+  content_revision: string;
+  updated_at: number;
+}
 
 export interface Book {
   id: string;
@@ -41,6 +64,10 @@ export interface BookSummary {
 export interface ReadingProgress {
   book_id: string;
   location_cfi: string | null;
+  location_kind?: ReadingLocationKind | null;
+  location_version?: number | null;
+  location_payload?: string | null;
+  content_revision?: string | null;
   progression: number | null;
   updated_at: number;
 }
@@ -48,8 +75,11 @@ export interface ReadingProgress {
 export interface Note {
   id: string;
   book_id: string;
-  cfi_start: string;
-  cfi_end: string;
+  anchor_kind?: NoteAnchorKind;
+  anchor_payload?: string | null;
+  content_revision?: string | null;
+  cfi_start: string | null;
+  cfi_end: string | null;
   cfi_range: string | null;
   selected_text: string;
   content: string;
@@ -60,6 +90,37 @@ export interface Note {
 
 export type CreateNoteInput = Omit<Note, 'id' | 'created_at' | 'updated_at'>;
 export type UpdateNoteInput = Omit<Note, 'book_id' | 'created_at' | 'updated_at'>;
+
+export interface ImportCandidate {
+  candidate_id: string;
+  suggested_title: string;
+  detected_format: BookFormat | null;
+  file_size_bytes: number;
+  detected_encoding: TxtEffectiveEncoding | null;
+  importable: boolean;
+  reason: string | null;
+}
+
+export interface ImportInspectionResult {
+  inspection_id: string;
+  candidates: ImportCandidate[];
+}
+
+export interface ImportCandidateSelection {
+  candidate_id: string;
+  encoding_override?: TxtEncodingOverride | null;
+}
+
+export interface ImportCandidateFailure {
+  candidate_id: string;
+  suggested_title: string;
+  error: string;
+}
+
+export interface CommitImportResult {
+  imported: Book[];
+  failed: ImportCandidateFailure[];
+}
 
 export type ReadingTheme = 'light' | 'sepia' | 'dark';
 export type ReadingFont = 'publisher' | 'serif' | 'sans' | 'system';
@@ -168,8 +229,11 @@ export interface SearchIndexStatus {
 
 export interface SearchResult {
   book_id: string;
-  spine_index: number;
-  href: string;
+  locator_kind?: 'epub_spine' | 'txt_segment' | 'pdf_page';
+  locator_key?: string;
+  locator_payload?: string;
+  spine_index: number | null;
+  href: string | null;
   title: string;
   snippet: string;
   cfi: string | null; // B2 always null; EPUB.js resolves an exact CFI after opening href.

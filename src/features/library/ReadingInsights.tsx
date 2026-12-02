@@ -133,7 +133,7 @@ function ContinueReadingWidget({ item, isLoading, error, onOpenBook }: {
   if (!item) return <section className="rounded-[19px] border border-line bg-surface p-4" aria-label="继续阅读"><h2 className="font-reading text-lg">继续阅读</h2><p className="mt-1 text-xs text-muted">从藏书中打开一本，下一次就从这里继续。</p></section>;
 
   const display = bookDisplayTitle(item.book.title);
-  const savedPositionLabel = item.progress?.location_cfi?.trim() ? '已保存阅读位置' : '尚无保存位置';
+  const savedPositionLabel = (item.progress?.location_cfi?.trim() || item.progress?.location_payload?.trim()) ? '已保存阅读位置' : '尚无保存位置';
   return (
     <button type="button" onClick={() => onOpenBook(item.book)} className="grid w-full grid-cols-[76px_minmax(0,1fr)] items-center gap-4 rounded-[19px] border border-line bg-surface px-4 py-3.5 text-left" aria-label={`继续阅读：${item.book.title}，${savedPositionLabel}`} title={`上次阅读：${formatLastRead(item.last_read_at)}`}>
       <BookCover book={item.book} size="continue" />

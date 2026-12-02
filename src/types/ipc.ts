@@ -12,6 +12,9 @@ import type {
   CreateSeriesInput,
   CreateTagGroupInput,
   CreateTagInput,
+  FormatCapabilities,
+  ImportCandidateSelection,
+  ReadingLocationKind,
   ReadingSettingsInput,
   ReadingActivityState,
   ReadingFootprintScope,
@@ -19,6 +22,8 @@ import type {
   ReadingOverviewPeriod,
   SeriesBookPosition,
   SourceKind,
+  TxtBookEncodingState,
+  TxtEncodingOverride,
   UpdateNoteInput,
   UpdateSeriesInput,
   UpdateTagGroupInput,
@@ -33,7 +38,32 @@ export interface SelectedSource {
 export interface OpenBookResult {
   book: Book;
   epub_root_url: string;
+  capabilities?: FormatCapabilities;
+  txt_encoding?: TxtBookEncodingState | null;
 }
+
+export type InspectImportSourcesArgs = {
+  sources: SelectedSource[];
+};
+
+export type CommitImportCandidatesArgs = {
+  inspectionId: string;
+  selections: ImportCandidateSelection[];
+};
+
+export type SaveReadingLocationArgs = {
+  bookId: string;
+  locationKind: ReadingLocationKind;
+  locationVersion: number;
+  locationPayload: string;
+  contentRevision?: string | null;
+  progression: number;
+};
+
+export type SetTxtBookEncodingArgs = {
+  bookId: string;
+  encodingOverride: TxtEncodingOverride;
+};
 
 // Phase 1 command parameter types:
 

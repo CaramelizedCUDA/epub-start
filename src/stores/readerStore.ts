@@ -795,7 +795,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
   jumpToNote: (noteId) => {
     const { rendition, notes } = get();
     const note = notes.find((item) => item.id === noteId);
-    if (!rendition || !note) return;
+    if (!rendition || !note || !note.cfi_start) return;
     clearFirstLineOffset(rendition);
     rendition.display(note.cfi_start).catch((err: unknown) => {
       console.error('Failed to jump to note:', noteId, err);

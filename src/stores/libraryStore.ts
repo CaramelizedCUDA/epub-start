@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import type { BookSummary } from '../types/models';
 import {
-  selectEpubSources,
-  importBook,
+  selectImportSources,
+  inspectImportSources,
+  commitImportCandidates,
   listBooks,
   relocateBook,
   deleteBook,
@@ -82,24 +83,34 @@ export const useLibraryStore = create<LibraryState>((set) => {
     importFromDialog: async () => {
       const operationId = beginOperation();
       try {
-        const sources = await selectEpubSources();
+        const sources = await selectImportSources();
         if (sources.length === 0) return; // user cancelled
 
-        let importError: unknown | null = null;
-        for (const source of sources) {
-          try {
-            await importBook({ source });
-          } catch (importErr) {
-            importError ??= importErr;
-            const msg = importErr instanceof Error ? importErr.message : String(importErr);
-            // A parse failure is persisted as an error-status book. Continue
-            // through the selection so the shelf can show it and offer retry.
-            if (msg.startsWith('BOOK_PARSE_FAILED:')) continue;
-            // Preserve the existing stop-on-first-non-parse-error behavior,
-            // but still refresh so earlier successful imports become visible.
-            break;
+        const inspection = await inspectImportSources({ sources });
+        const importable = inspection.candidates.filter((c) => c.importable);
+        const rejected = inspection.candidates.filter((c) => !c.importable);
+
+        let importError: unknown | null =
+          rejected.length > 0
+            ? new Error(rejected[0].reason ?? 'BOOK_PARSE_FAILED: 所选文件无法导入')
+            : null;
+
+        if (importable.length > 0) {
+          const result = await commitImportCandidates({
+            inspectionId: inspection.inspection_id,
+            selections: importable.map((c) => ({ candidate_id: c.candidate_id })),
+          });
+          if (result.failed.length > 0 && importError === null) {
+            importError = new Error(result.failed[0].error);
           }
+        } else {
+          // Consume inspection with empty selection so Android SAF permissions are released.
+          await commitImportCandidates({
+            inspectionId: inspection.inspection_id,
+            selections: [],
+          }).catch(() => undefined);
         }
+
         // Refresh even after a partial batch. Keep the refresh operation's
         // generation so a newer operation or clearError can win the race.
         const refresh = await refreshBooks();
@@ -116,7 +127,7 @@ export const useLibraryStore = create<LibraryState>((set) => {
     relocateSource: async (bookId) => {
       const operationId = beginOperation();
       try {
-        const sources = await selectEpubSources();
+        const sources = await selectImportSources();
         if (sources.length === 0) return;
         await relocateBook({ bookId, source: sources[0] });
         await refreshBooks();
@@ -156,10 +167,10 @@ export const useLibraryStore = create<LibraryState>((set) => {
 function userFacingError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   if (message.startsWith('SAF_PERMISSION_DENIED:')) {
-    return '无法保留 Android 文件读取权限，请重新选择 EPUB，并确认文件提供方允许持续访问。';
+    return '无法保留 Android 文件读取权限，请重新选择书籍文件，并确认文件提供方允许持续访问。';
   }
   if (message.startsWith('BOOK_RELOCATION_MISMATCH:')) {
-    return '所选 EPUB 与原书籍不匹配，请重新选择正确的文件。';
+    return '所选文件与原书籍不匹配，请重新选择正确的文件。';
   }
   return message;
 }

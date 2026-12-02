@@ -1,13 +1,24 @@
 import { useState, useCallback, useRef } from 'react';
-import type { BookSummary } from './types/models';
+import type { BookFormat, BookSummary, FormatCapabilities, TxtBookEncodingState } from './types/models';
 import { BookShelf, type LibrarySection } from './features/library/BookShelf';
-import { EpubReader } from './features/reader/EpubReader';
+import { ReaderHost } from './features/reader/ReaderHost';
 import { openBook as openBookIpc } from './lib/tauri';
 import { useLibraryStore } from './stores/libraryStore';
 
 type View =
   | { kind: 'shelf'; section: LibrarySection }
-  | { kind: 'reader'; bookId: string; bookTitle: string; epubRootUrl: string; initialHref?: string; returnSection: LibrarySection };
+  | {
+      kind: 'reader';
+      bookId: string;
+      bookTitle: string;
+      format: BookFormat;
+      bookRootUrl: string;
+      capabilities?: FormatCapabilities;
+      txtEncoding?: TxtBookEncodingState | null;
+      initialHref?: string;
+      initialCharOffset?: number;
+      returnSection: LibrarySection;
+    };
 
 function App() {
   const [view, setView] = useState<View>({ kind: 'shelf', section: 'library' });
@@ -15,7 +26,7 @@ function App() {
   const openRequestRef = useRef(0);
   const loadBooks = useLibraryStore((state) => state.loadBooks);
 
-  const handleOpenBook = useCallback(async (book: BookSummary, initialHref?: string) => {
+  const handleOpenBook = useCallback(async (book: BookSummary, initialHref?: string, initialCharOffset?: number) => {
     const requestId = ++openRequestRef.current;
     setReaderError(null);
     const returnSection = view.kind === 'shelf' ? view.section : 'library';
@@ -34,12 +45,14 @@ function App() {
       setView({
         kind: 'reader',
         bookId: result.book.id,
-        // Visible book metadata belongs to the shell; EPUB locations stay in
-        // the reader adapter so future formats need not imitate CFI.
         bookTitle: result.book.title,
-        epubRootUrl: result.epub_root_url,
+        format: result.book.format,
+        bookRootUrl: result.epub_root_url,
+        capabilities: result.capabilities,
+        txtEncoding: result.txt_encoding ?? null,
         returnSection,
         initialHref,
+        initialCharOffset,
       });
     } catch (err) {
       if (requestId !== openRequestRef.current) return;
@@ -63,12 +76,15 @@ function App() {
 
   if (view.kind === 'reader') {
     return (
-      <EpubReader
-        key={view.bookId}
+      <ReaderHost
         bookId={view.bookId}
         bookTitle={view.bookTitle}
-        epubRootUrl={view.epubRootUrl}
+        format={view.format}
+        bookRootUrl={view.bookRootUrl}
+        capabilities={view.capabilities}
+        txtEncoding={view.txtEncoding}
         initialHref={view.initialHref}
+        initialCharOffset={view.initialCharOffset}
         onClose={handleCloseReader}
       />
     );

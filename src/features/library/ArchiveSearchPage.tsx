@@ -12,7 +12,7 @@ import { cancelOwnedSearchTask, searchSeriesChapters } from './seriesSearch';
 interface ArchiveSearchPageProps {
   books: BookSummary[];
   onBack: () => void;
-  onOpenBook: (book: BookSummary, initialHref?: string) => void;
+  onOpenBook: (book: BookSummary, initialHref?: string, initialCharOffset?: number) => void;
 }
 
 type SearchScope = 'library' | 'series';
@@ -207,7 +207,7 @@ export function ArchiveSearchPage({ books, onBack, onOpenBook }: ArchiveSearchPa
           </SearchResultHeader>
         ) : (
           <SearchResultHeader count={contentResults.length} label={searchedQuery ? `${selectedSeries?.name ?? '系列正文'} · “${searchedQuery}”` : '系列正文搜索结果'}>
-            {searchedQuery && !isSearching && contentResults.length === 0 ? <EmptySearch query={searchedQuery} scope={selectedSeries?.name ?? '当前系列'} /> : contentResults.map((result) => <ContentResult key={`${result.book_id}-${result.href}-${result.spine_index}`} result={result} book={bookById.get(result.book_id) ?? null} onOpen={onOpenBook} />)}
+            {searchedQuery && !isSearching && contentResults.length === 0 ? <EmptySearch query={searchedQuery} scope={selectedSeries?.name ?? '当前系列'} /> : contentResults.map((result) => <ContentResult key={`${result.book_id}-${result.locator_key ?? result.href ?? ''}-${result.spine_index ?? ''}`} result={result} book={bookById.get(result.book_id) ?? null} onOpen={onOpenBook} />)}
           </SearchResultHeader>
         )}
       </section>
@@ -245,11 +245,22 @@ function MetadataResult({ book, onOpen }: { book: BookSummary; onOpen: () => voi
   );
 }
 
-function ContentResult({ result, book, onOpen }: { result: SearchResult; book: BookSummary | null; onOpen: (book: BookSummary, initialHref?: string) => void }) {
+function ContentResult({ result, book, onOpen }: { result: SearchResult; book: BookSummary | null; onOpen: (book: BookSummary, initialHref?: string, initialCharOffset?: number) => void }) {
+  const isTxt = result.locator_kind === 'txt_segment';
+  let txtCharStart: number | undefined;
+  if (isTxt && result.locator_payload) {
+    try {
+      const parsed = JSON.parse(result.locator_payload) as { char_start?: number };
+      if (typeof parsed.char_start === 'number') txtCharStart = parsed.char_start;
+    } catch {
+      /* ignore */
+    }
+  }
+  const sourceLabel = isTxt ? `分段 ${result.locator_key ?? ''}` : (result.href ?? '');
   return (
     <article className="grid gap-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-      <div className="min-w-0"><p className="font-mono text-[0.62rem] uppercase tracking-[0.1em] text-accent">{book?.title ?? '书籍已不在书架'} · {result.title || result.href}</p><p className="mt-2 text-sm leading-relaxed text-ink">{result.snippet}</p><p className="mt-2 truncate text-xs text-muted">章节来源：{result.href} · 跳转精度：章节级（非精确 CFI）</p></div>
-      {book ? <button type="button" onClick={() => onOpen(book, result.href)} className="justify-self-start border-b border-accent py-1 text-xs text-accent focus:outline-none focus:ring-2 focus:ring-accent sm:justify-self-end">打开命中章节 →</button> : <span className="text-xs text-danger">无法打开</span>}
+      <div className="min-w-0"><p className="font-mono text-[0.62rem] uppercase tracking-[0.1em] text-accent">{book?.title ?? '书籍已不在书架'} · {result.title || sourceLabel}</p><p className="mt-2 text-sm leading-relaxed text-ink">{result.snippet}</p><p className="mt-2 truncate text-xs text-muted">{isTxt ? `文本分段：${sourceLabel} · 跳转精度：分段偏移` : `章节来源：${sourceLabel} · 跳转精度：章节级（非精确 CFI）`}</p></div>
+      {book ? <button type="button" onClick={() => onOpen(book, result.href ?? undefined, txtCharStart)} className="justify-self-start border-b border-accent py-1 text-xs text-accent focus:outline-none focus:ring-2 focus:ring-accent sm:justify-self-end">打开命中位置 →</button> : <span className="text-xs text-danger">无法打开</span>}
     </article>
   );
 }
