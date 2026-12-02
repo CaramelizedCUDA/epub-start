@@ -8,6 +8,8 @@
 
 开始前检查工作区，保护已有改动和未跟踪文件。Git 写操作由用户处理，除非当前会话明确授权；编辑授权不包含提交、推送或分支操作。
 
+提交只使用用户本人身份（noreply 邮箱），不添加 `Co-Authored-By`、`Generated with` 或任何工具署名尾部。
+
 依赖白名单只看 [CONVENTIONS](CONVENTIONS.md)；README 产品方向不构成新依赖或新格式授权。
 
 ## 按影响面阅读
