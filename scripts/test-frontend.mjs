@@ -24,6 +24,7 @@ const readerTests = new Map([['reader', [
   'pageTurn.test.cjs',
   'pagination.test.cjs',
   'reflow-anchor.test.cjs',
+  'txtEngine.test.cjs',
 ]]]);
 const testSuites = new Map([...libraryTests, ...readerTests]);
 
@@ -57,14 +58,35 @@ const redGreenSpecs = [
     mutate: () => "set({ error: 'injected failure' });",
     assertionText: 'ERR_ASSERTION',
   },
+  {
+    label: 'txt utf8 eof flush',
+    suite: 'reader',
+    file: 'features/reader/txt/txtEngine.ts',
+    testName: 'strict UTF-8 validator with final flush rejects trailing truncated multibyte sequence',
+    pattern: /decoder\.decode\(\);/g,
+    mutate: () => '/* defect injected: EOF flush removed */',
+    assertionText: 'ERR_ASSERTION',
+  },
+  {
+    label: 'txt heading length cap',
+    suite: 'reader',
+    file: 'features/reader/txt/txtEngine.ts',
+    testName: 'chapter heading heuristics match CJK/English/Japanese headings and reject long prose',
+    pattern: /line\.length > MAX_HEADING_CHARS/g,
+    mutate: () => 'false',
+    assertionText: 'ERR_ASSERTION',
+  },
 ];
 
 const mockTauriSource = `
-import type { BookSummary } from '../types/models';
+import type { BookSummary, CommitImportResult, ImportInspectionResult } from '../types/models';
 
 type LibraryIpc = {
   selectEpubSources: () => Promise<unknown[]>;
   importBook: (args: { source: unknown }) => Promise<unknown>;
+  selectImportSources: () => Promise<unknown[]>;
+  inspectImportSources: (args: { sources: unknown[] }) => Promise<ImportInspectionResult>;
+  commitImportCandidates: (args: { inspectionId: string; selections: unknown[] }) => Promise<CommitImportResult>;
   listBooks: () => Promise<BookSummary[]>;
   relocateBook: (args: { bookId: string; source: unknown }) => Promise<unknown>;
   deleteBook: (args: { bookId: string }) => Promise<string>;
@@ -73,6 +95,9 @@ type LibraryIpc = {
 const defaults: LibraryIpc = {
   selectEpubSources: async () => [],
   importBook: async () => ({}),
+  selectImportSources: async () => [],
+  inspectImportSources: async () => ({ inspection_id: 'insp-0', candidates: [] }),
+  commitImportCandidates: async () => ({ imported: [], failed: [] }),
   listBooks: async () => [],
   relocateBook: async () => ({}),
   deleteBook: async () => '',
@@ -94,6 +119,18 @@ export function selectEpubSources(): Promise<unknown[]> {
 
 export function importBook(args: { source: unknown }): Promise<unknown> {
   return handlers.importBook(args);
+}
+
+export function selectImportSources(): Promise<unknown[]> {
+  return handlers.selectImportSources();
+}
+
+export function inspectImportSources(args: { sources: unknown[] }): Promise<ImportInspectionResult> {
+  return handlers.inspectImportSources(args);
+}
+
+export function commitImportCandidates(args: { inspectionId: string; selections: unknown[] }): Promise<CommitImportResult> {
+  return handlers.commitImportCandidates(args);
 }
 
 export function listBooks(): Promise<BookSummary[]> {
@@ -462,6 +499,8 @@ async function prepareBuild(buildRoot, suites) {
       'features/reader/engine/pagination.ts',
       'features/reader/settingsPersistence.ts',
       'features/reader/useReadingActivity.ts',
+      'features/reader/txt/txtEngine.ts',
+      'features/reader/txt/txtStreamLoader.ts',
       'features/library/seriesSearch.ts',
     ];
     for (const relative of readerSources) {
@@ -597,12 +636,12 @@ async function runRedGreen(suites) {
   let checks = 0;
   try {
     for (const spec of redGreenSpecs) {
-      await prepareBuild(redGreenRoot, suites);
-      const mutatedStore = injectStoreMutation(
-        await readFile(path.join(redGreenRoot, 'source', 'stores', 'libraryStore.ts'), 'utf8'),
-        spec,
-      );
-      await writeFile(path.join(redGreenRoot, 'source', 'stores', 'libraryStore.ts'), mutatedStore);
+      const specSuites = [spec.suite ?? 'library'];
+      await prepareBuild(redGreenRoot, specSuites);
+      const targetRel = spec.file ?? 'stores/libraryStore.ts';
+      const targetPath = path.join(redGreenRoot, 'source', targetRel);
+      const mutatedStore = injectStoreMutation(await readFile(targetPath, 'utf8'), spec);
+      await writeFile(targetPath, mutatedStore);
       const compile = await runCommand(
         process.execPath,
         [path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc'), '--project', path.join(redGreenRoot, 'tsconfig.json')],
@@ -611,24 +650,30 @@ async function runRedGreen(suites) {
       if (compile.code !== 0) {
         throw new Error(`Red-green compile failed for ${spec.label}\n${compactOutput(compile)}`);
       }
-      const red = await runSelectedTests(redGreenRoot, suites, spec.testName);
+      const red = await runSelectedTests(redGreenRoot, specSuites, spec.testName);
       assertTargetedFailure(red, spec);
       checks += 1;
     }
 
-    const greenBuild = await prepareBuild(targetRoot, suites);
-    const green = await runSelectedTests(targetRoot, suites);
-    if (green.code !== 0) {
-      console.error('red-green failed: clean source did not recover');
-      console.error(compactOutput(green));
-      return green.code || 1;
-    }
-    if (!hasExecutedTests(green)) {
-      console.error('red-green failed: clean source reported no executed tests');
-      return 1;
+    let greenCases = 0;
+    let greenHash = '';
+    for (const suite of suites) {
+      const greenBuild = await prepareBuild(targetRoot, [suite]);
+      const green = await runSelectedTests(targetRoot, [suite]);
+      if (green.code !== 0) {
+        console.error(`red-green failed: clean source did not recover (suite: ${suite})`);
+        console.error(compactOutput(green));
+        return green.code || 1;
+      }
+      if (!hasExecutedTests(green)) {
+        console.error('red-green failed: clean source reported no executed tests');
+        return 1;
+      }
+      greenCases += Number(testCount(green));
+      greenHash = greenBuild.sourceHash;
     }
     console.log(
-      `red-green passed (${checks} targeted defects failed at named assertions; restored source passed; cases: ${testCount(green)}; exit: 0; source: ${greenBuild.sourceHash.slice(0, 12)})`,
+      `red-green passed (${checks} targeted defects failed at named assertions; restored source passed; cases: ${greenCases}; exit: 0; source: ${greenHash.slice(0, 12)})`,
     );
     return 0;
   } finally {
@@ -651,12 +696,8 @@ async function main() {
     console.log([...testSuites.keys()].join('\n'));
     return 0;
   }
-  if (options.redGreen && options.suites.includes('reader') && options.explicitSuite) {
-    console.error('The --red-green mode currently supports only the library suite');
-    return 2;
-  }
   return options.redGreen
-    ? runRedGreen(options.explicitSuite ? options.suites : ['library'])
+    ? runRedGreen(options.explicitSuite ? options.suites : ['library', 'reader'])
     : runNormal(options.suites);
 }
 

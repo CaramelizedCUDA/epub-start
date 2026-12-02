@@ -165,14 +165,41 @@ test('partial import refreshes the shelf and preserves the import failure', asyn
   const imported = makeBook('imported');
   const sources = [
     { source_locator: 'C:/books/imported.epub', source_kind: 'desktop_path' },
-    { source_locator: 'C:/books/failing.epub', source_kind: 'desktop_path' },
+    { source_locator: 'C:/books/failing.txt', source_kind: 'desktop_path' },
   ];
   let listCalls = 0;
   setLibraryIpc({
-    selectEpubSources: async () => sources,
-    importBook: async ({ source }) => {
-      if (source === sources[1]) throw new Error('temporary import failure');
-      return imported;
+    selectImportSources: async () => sources,
+    inspectImportSources: async () => ({
+      inspection_id: 'insp-1',
+      candidates: [
+        {
+          candidate_id: 'c1',
+          suggested_title: 'imported',
+          detected_format: 'epub',
+          file_size_bytes: 100,
+          detected_encoding: null,
+          importable: true,
+          reason: null,
+        },
+        {
+          candidate_id: 'c2',
+          suggested_title: 'failing',
+          detected_format: 'txt',
+          file_size_bytes: 200,
+          detected_encoding: 'utf-8',
+          importable: true,
+          reason: null,
+        },
+      ],
+    }),
+    commitImportCandidates: async ({ inspectionId, selections }) => {
+      assert.equal(inspectionId, 'insp-1');
+      assert.equal(selections.length, 2);
+      return {
+        imported: [imported],
+        failed: [{ candidate_id: 'c2', suggested_title: 'failing', error: 'temporary import failure' }],
+      };
     },
     listBooks: async () => {
       listCalls += 1;
@@ -186,4 +213,39 @@ test('partial import refreshes the shelf and preserves the import failure', asyn
   assert.deepEqual(useLibraryStore.getState().books.map((book) => book.id), ['imported']);
   assert.equal(useLibraryStore.getState().error, 'temporary import failure');
   assert.equal(useLibraryStore.getState().isLoading, false);
+});
+
+test('rejected unsupported candidate consumes inspection and surfaces stable reason', async () => {
+  resetFixture();
+  let commitSelections = null;
+  setLibraryIpc({
+    selectImportSources: async () => [{ source_locator: 'C:/books/comic.pdf', source_kind: 'desktop_path' }],
+    inspectImportSources: async () => ({
+      inspection_id: 'insp-pdf',
+      candidates: [
+        {
+          candidate_id: 'c-pdf',
+          suggested_title: 'comic',
+          detected_format: 'pdf',
+          file_size_bytes: 100,
+          detected_encoding: null,
+          importable: false,
+          reason: 'FORMAT_NOT_SUPPORTED: PDF support is not unlocked in P3.1',
+        },
+      ],
+    }),
+    commitImportCandidates: async ({ selections }) => {
+      commitSelections = selections;
+      return { imported: [], failed: [] };
+    },
+    listBooks: async () => [],
+  });
+
+  await useLibraryStore.getState().importFromDialog();
+
+  assert.deepEqual(commitSelections, []);
+  assert.equal(
+    useLibraryStore.getState().error,
+    'FORMAT_NOT_SUPPORTED: PDF support is not unlocked in P3.1',
+  );
 });
