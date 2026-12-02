@@ -4,11 +4,11 @@
 
 ## 当前状态与工作规则
 
-### 2026-12-02 P3.1 TXT 多格式竖切（实现完成待提交）与 v0.2.0 已签发
+### 2026-12-02 P3.1 TXT 多格式竖切 —— 已发布 v0.3.0
 
 **v0.2.0 已于 2026-12-02 正式发布**（tag `v0.2.0` → `65ce7d6`，[Release](https://github.com/CaramelizedCUDA/epub-start/releases/tag/v0.2.0)，7 制品哈希核验通过；Windows 交互冒烟 5/5 与 AVD 升级冒烟证据见 [发布记录](docs/verification/release-v0.2.0-2026-11-19.md)）。P3.0 四份 ADR 经用户批准转为已接受（`bef623b`），正式解锁 P3.1。
 
-**P3.1 TXT 竖切已实现并完成 Windows 真机验证，待提交**（全部证据见 [P3.1 验证记录](docs/verification/p31-txt-2026-12-02.md)）：V6 外键安全迁移（通用位置/notes 锚点/search_documents 重建/固定页设置分表）、桌面单实例锁（std `File::try_lock` 零新依赖）、真 Range/流式协议 + CSP 加固、ImportInspector 统一导入管线（EPUB 优先防误拆）、TXT 后端（流式 SHA-256、BOM 优先、全流严格 UTF-8 含终态 flush）、前端 `TxtReader`（24 KiB 分段流式、启发式目录、手动编码覆写）与统一导入 UI。`check:fast` 全绿、cargo test 217/217、红绿 6/6（新增 2 个 txtEngine 注入）、Windows EPUB 冒烟 5/5 + TXT 冒烟 4/4、Android aarch64 全量编译通过；`dist/` 702,722 B（+5.37%，预算内）。冒烟发现并修复两个真实缺陷：TXT 分页多栏布局失效（发布阻断级，`column-width` 不接受百分比）与继续阅读标签 EPUB 中心主义。
+**P3.1 TXT 竖切已发布为 v0.3.0**（tag `v0.3.0` → `ff0a60a`，[Release](https://github.com/CaramelizedCUDA/epub-start/releases/tag/v0.3.0)，7 制品上传且 APK 哈希回拉核验一致，签名证书指纹与 v0.1.0/v0.2.0 谱系一致）（全部证据见 [P3.1 验证记录](docs/verification/p31-txt-2026-12-02.md)）：V6 外键安全迁移（通用位置/notes 锚点/search_documents 重建/固定页设置分表）、桌面单实例锁（std `File::try_lock` 零新依赖）、真 Range/流式协议 + CSP 加固、ImportInspector 统一导入管线（EPUB 优先防误拆）、TXT 后端（流式 SHA-256、BOM 优先、全流严格 UTF-8 含终态 flush）、前端 `TxtReader`（24 KiB 分段流式、启发式目录、手动编码覆写）与统一导入 UI。`check:fast` 全绿、cargo test 217/217、红绿 6/6（新增 2 个 txtEngine 注入）、Windows EPUB 冒烟 5/5 + TXT 冒烟 4/4、Android aarch64 全量编译通过；`dist/` 702,722 B（+5.37%，预算内）。冒烟发现并修复两个真实缺陷：TXT 分页多栏布局失效（发布阻断级，`column-width` 不接受百分比）与继续阅读标签 EPUB 中心主义。
 
 - [ ] **待阶段验收/后续跟踪**：
   - Android 真机 TXT 运行态验证（用户自用实测一并进行；AVD SAF 导入失败为 v0.1.0 既有现象，疑 x86 翻译层桥接问题）
