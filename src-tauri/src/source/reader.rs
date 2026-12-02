@@ -15,7 +15,7 @@ pub fn open_checked_source<R: Runtime>(
     app: &AppHandle<R>,
     source_locator: &str,
 ) -> Result<(File, SourceFingerprint), String> {
-    let metadata = platform::validate_epub_source(app, source_locator)?;
+    let metadata = platform::validate_source_file(app, source_locator)?;
     reject_oversized_source(&metadata)?;
 
     let mut file = platform::open_source_file(app, source_locator)?;

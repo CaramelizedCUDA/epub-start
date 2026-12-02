@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline' epub: http://epub.localhost; img-src 'self' epub: http://epub.localhost data: asset: http://asset.localhost; font-src 'self' epub: http://epub.localhost; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost epub: http://epub.localhost",
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline' epub: http://epub.localhost; img-src 'self' epub: http://epub.localhost data: asset: http://asset.localhost; font-src 'self' epub: http://epub.localhost; script-src 'self'; object-src 'none'; base-uri 'none'; worker-src 'self'; connect-src 'self' ipc: http://ipc.localhost epub: http://epub.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": {

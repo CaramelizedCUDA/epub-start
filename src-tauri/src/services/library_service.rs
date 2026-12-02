@@ -5,10 +5,13 @@ use rusqlite::Connection;
 use tauri::{AppHandle, Runtime};
 
 use crate::db::models::{
-    Book, BookFormat, BookStatus, BookSummary, OpenBookResult, ReadingProgress, SelectedSource,
-    SourceKind,
+    Book, BookFormat, BookStatus, BookSummary, FormatCapabilities, OpenBookResult, ReadingProgress,
+    SelectedSource, SourceKind, TxtBookEncodingState,
 };
 use crate::db::repository;
+use crate::formats::txt::{
+    format_content_revision, inspect_txt_stream, is_valid_txt_override, resolve_effective_encoding,
+};
 use crate::formats::FormatMetadata;
 use crate::platform;
 use crate::source::{ReadSeek, SourceManager};
@@ -23,6 +26,7 @@ pub fn import_book<R: Runtime>(
     source: SelectedSource,
 ) -> Result<Book, String> {
     platform::validate_selected_source(&source)?;
+    platform::validate_epub_source(app, &source.source_locator)?;
     let exact_existing = {
         let conn = lock_db(db)?;
         repository::find_book_by_source_locator(&conn, &source.source_locator)
@@ -148,6 +152,7 @@ pub fn import_book<R: Runtime>(
 pub fn open_book<R: Runtime>(
     app: &AppHandle<R>,
     db: &Mutex<Connection>,
+    source_manager: &SourceManager,
     book_id: &str,
 ) -> Result<OpenBookResult, String> {
     let mut book = {
@@ -157,11 +162,14 @@ pub fn open_book<R: Runtime>(
             .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?
     };
 
+    // Ensure format handler is unlocked before proceeding
+    crate::formats::active_format(&book.format)?;
+
     if matches!(
         book.source_kind,
         SourceKind::DesktopPath | SourceKind::AndroidContentUri
     ) {
-        if let Err(error) = platform::validate_epub_source(app, &book.source_locator) {
+        if let Err(error) = platform::validate_source_file(app, &book.source_locator) {
             book.status = BookStatus::Missing;
             book.status_detail = Some(error.clone());
             book.updated_at = unix_epoch_millis();
@@ -172,9 +180,136 @@ pub fn open_book<R: Runtime>(
         }
     }
 
+    let txt_encoding = if matches!(book.format, BookFormat::Txt) {
+        Some(refresh_txt_encoding_state(app, db, source_manager, &book)?)
+    } else {
+        None
+    };
+
+    let capabilities = FormatCapabilities::for_format(&book.format);
     Ok(OpenBookResult {
         epub_root_url: platform::epub_root_url(&book.id),
+        capabilities,
+        txt_encoding,
         book,
+    })
+}
+
+fn refresh_txt_encoding_state<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &Mutex<Connection>,
+    source_manager: &SourceManager,
+    book: &Book,
+) -> Result<TxtBookEncodingState, String> {
+    let existing = {
+        let conn = lock_db(db)?;
+        repository::get_txt_book_metadata(&conn, &book.id)
+            .map_err(|_| "INTERNAL_ERROR: txt metadata query failed".to_string())?
+    };
+    let encoding_override = existing
+        .as_ref()
+        .map(|m| m.encoding_override.clone())
+        .unwrap_or_else(|| "auto".to_string());
+
+    let (lease, _) = source_manager.acquire(app, &book.id, &book.source_locator)?;
+    let mut reader = lease.open_reader()?;
+    let inspected = inspect_txt_stream(reader.as_mut())?;
+    drop(reader);
+    drop(lease);
+
+    let effective_encoding =
+        resolve_effective_encoding(&encoding_override, &inspected.detected_encoding).to_string();
+    let content_revision = format_content_revision(&inspected.sha256_hex, &effective_encoding);
+    let now = unix_epoch_millis();
+
+    let needs_update = existing
+        .as_ref()
+        .map(|m| {
+            m.detected_encoding != inspected.detected_encoding
+                || m.content_revision != content_revision
+        })
+        .unwrap_or(true);
+
+    if needs_update {
+        let conn = lock_db(db)?;
+        repository::upsert_txt_book_metadata(
+            &conn,
+            &book.id,
+            &encoding_override,
+            &inspected.detected_encoding,
+            &content_revision,
+            now,
+        )
+        .map_err(|_| "INTERNAL_ERROR: failed to update txt metadata".to_string())?;
+    }
+
+    Ok(TxtBookEncodingState {
+        book_id: book.id.clone(),
+        encoding_override,
+        detected_encoding: inspected.detected_encoding,
+        effective_encoding,
+        content_revision,
+        updated_at: existing
+            .as_ref()
+            .filter(|_| !needs_update)
+            .map(|m| m.updated_at)
+            .unwrap_or(now),
+    })
+}
+
+pub fn set_txt_book_encoding<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &Mutex<Connection>,
+    source_manager: &SourceManager,
+    book_id: &str,
+    encoding_override: &str,
+) -> Result<TxtBookEncodingState, String> {
+    if !is_valid_txt_override(encoding_override) {
+        return Err(format!(
+            "VALIDATION_ERROR: unsupported TXT encoding override '{encoding_override}'"
+        ));
+    }
+    let book = {
+        let conn = lock_db(db)?;
+        repository::find_book_by_id(&conn, book_id)
+            .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+            .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?
+    };
+    if !matches!(book.format, BookFormat::Txt) {
+        return Err(
+            "FORMAT_NOT_SUPPORTED: encoding override is only supported for TXT books".into(),
+        );
+    }
+
+    let (lease, _) = source_manager.acquire(app, &book.id, &book.source_locator)?;
+    let mut reader = lease.open_reader()?;
+    let inspected = inspect_txt_stream(reader.as_mut())?;
+    drop(reader);
+    drop(lease);
+
+    let effective_encoding =
+        resolve_effective_encoding(encoding_override, &inspected.detected_encoding).to_string();
+    let content_revision = format_content_revision(&inspected.sha256_hex, &effective_encoding);
+    let now = unix_epoch_millis();
+
+    let conn = lock_db(db)?;
+    repository::upsert_txt_book_metadata(
+        &conn,
+        &book.id,
+        encoding_override,
+        &inspected.detected_encoding,
+        &content_revision,
+        now,
+    )
+    .map_err(|_| "INTERNAL_ERROR: failed to save txt encoding override".to_string())?;
+
+    Ok(TxtBookEncodingState {
+        book_id: book.id,
+        encoding_override: encoding_override.to_string(),
+        detected_encoding: inspected.detected_encoding,
+        effective_encoding,
+        content_revision,
+        updated_at: now,
     })
 }
 
@@ -379,6 +514,14 @@ fn finish_import_metadata(
     }
 }
 
+pub(crate) fn relocation_fingerprint_matches(
+    old_book: &Book,
+    candidate: &crate::source::SourceFingerprint,
+    candidate_package_identifier: &Option<String>,
+) -> bool {
+    relocation_matches(old_book, candidate, candidate_package_identifier)
+}
+
 fn relocation_matches(
     old_book: &Book,
     candidate: &crate::source::SourceFingerprint,
@@ -485,11 +628,122 @@ pub fn save_reading_progress(
     let progress = ReadingProgress {
         book_id,
         location_cfi: Some(location_cfi),
+        location_kind: Some("epub_cfi".to_string()),
+        location_version: Some(1),
+        location_payload: None,
+        content_revision: None,
         progression: Some(progression),
         updated_at: unix_epoch_millis(),
     };
 
     let conn = lock_db(db)?;
+    repository::upsert_reading_progress_and_state(&conn, &progress)
+        .map_err(|_| "INTERNAL_ERROR: db upsert failed".to_string())?;
+
+    repository::get_reading_progress(&conn, &progress.book_id)
+        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+        .ok_or_else(|| "INTERNAL_ERROR: progress was just saved but not found".to_string())
+}
+
+const MAX_LOCATION_PAYLOAD_BYTES: usize = 8_192;
+const MAX_CFI_CHARS: usize = 4_096;
+
+#[derive(serde::Deserialize)]
+struct TxtAnchorPayloadV1 {
+    byte_offset: u64,
+    char_offset: u64,
+    #[allow(dead_code)]
+    chapter_index: Option<u32>,
+    encoding: String,
+    prefix_snippet: String,
+    suffix_snippet: String,
+    snippet_hash: String,
+}
+
+/// Typed multi-format reading position persistence (ADR-0002 §2.1).
+pub fn save_reading_location(
+    db: &Mutex<Connection>,
+    book_id: String,
+    location_kind: String,
+    location_version: i64,
+    location_payload: String,
+    content_revision: Option<String>,
+    progression: f64,
+) -> Result<ReadingProgress, String> {
+    if !(0.0..=1.0).contains(&progression) {
+        return Err(format!(
+            "VALIDATION_ERROR: progression must be between 0.0 and 1.0, got {progression}"
+        ));
+    }
+    if location_version < 1 {
+        return Err("VALIDATION_ERROR: location_version must be >= 1".into());
+    }
+    if location_payload.len() > MAX_LOCATION_PAYLOAD_BYTES {
+        return Err("VALIDATION_ERROR: location_payload exceeds size limit".into());
+    }
+
+    let conn = lock_db(db)?;
+    let book = repository::find_book_by_id(&conn, &book_id)
+        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+        .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?;
+
+    let location_cfi = match location_kind.as_str() {
+        "epub_cfi" => {
+            if !matches!(book.format, BookFormat::Epub) {
+                return Err("VALIDATION_ERROR: epub_cfi location requires an EPUB book".into());
+            }
+            let cfi = location_payload.trim().to_string();
+            if cfi.is_empty() || cfi.chars().count() > MAX_CFI_CHARS {
+                return Err("VALIDATION_ERROR: invalid epub_cfi location payload".into());
+            }
+            Some(cfi)
+        }
+        "txt_anchor" => {
+            if !matches!(book.format, BookFormat::Txt) {
+                return Err("VALIDATION_ERROR: txt_anchor location requires a TXT book".into());
+            }
+            if location_version != 1 {
+                return Err("VALIDATION_ERROR: unsupported txt_anchor location version".into());
+            }
+            let parsed: TxtAnchorPayloadV1 =
+                serde_json::from_str(&location_payload).map_err(|_| {
+                    "VALIDATION_ERROR: malformed txt_anchor location payload".to_string()
+                })?;
+            if parsed.encoding.trim().is_empty()
+                || parsed.snippet_hash.trim().is_empty()
+                || parsed.prefix_snippet.chars().count() > 256
+                || parsed.suffix_snippet.chars().count() > 256
+            {
+                return Err("VALIDATION_ERROR: invalid txt_anchor payload fields".into());
+            }
+            let _ = (parsed.byte_offset, parsed.char_offset);
+            None
+        }
+        _ => {
+            return Err(format!(
+                "VALIDATION_ERROR: unsupported location_kind '{location_kind}'"
+            ));
+        }
+    };
+
+    let progress = ReadingProgress {
+        book_id,
+        location_cfi,
+        location_kind: Some(location_kind),
+        location_version: Some(location_version),
+        location_payload: Some(location_payload),
+        content_revision: content_revision.and_then(|v| {
+            let trimmed = v.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }),
+        progression: Some(progression),
+        updated_at: unix_epoch_millis(),
+    };
+
     repository::upsert_reading_progress_and_state(&conn, &progress)
         .map_err(|_| "INTERNAL_ERROR: db upsert failed".to_string())?;
 
@@ -683,5 +937,74 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state, (saved.updated_at, saved.updated_at));
+    }
+
+    #[test]
+    fn save_reading_location_validates_txt_anchor_and_keeps_location_cfi_null() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
+        crate::db::migrations::run_migrations(&conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO books VALUES ('txt-book','TXT Title','[]','txt',NULL,'/novel.txt','desktop_path',1024,2,NULL,'available',NULL,3,4)",
+            [],
+        )
+        .expect("insert txt book");
+        let db = Mutex::new(conn);
+
+        let payload = serde_json::json!({
+            "byte_offset": 512,
+            "char_offset": 200,
+            "chapter_index": 1,
+            "encoding": "utf-8",
+            "prefix_snippet": "夜色渐深",
+            "suffix_snippet": "街灯微亮",
+            "snippet_hash": "abcd1234"
+        })
+        .to_string();
+
+        let saved = save_reading_location(
+            &db,
+            "txt-book".into(),
+            "txt_anchor".into(),
+            1,
+            payload.clone(),
+            Some("sha256:deadbeef:enc:utf-8".into()),
+            0.35,
+        )
+        .expect("save txt_anchor");
+
+        assert_eq!(saved.location_cfi, None);
+        assert_eq!(saved.location_kind.as_deref(), Some("txt_anchor"));
+        assert_eq!(saved.location_version, Some(1));
+        assert_eq!(saved.location_payload.as_deref(), Some(payload.as_str()));
+        assert_eq!(
+            saved.content_revision.as_deref(),
+            Some("sha256:deadbeef:enc:utf-8")
+        );
+
+        // Reject epub_cfi for a TXT book
+        let wrong_kind = save_reading_location(
+            &db,
+            "txt-book".into(),
+            "epub_cfi".into(),
+            1,
+            "epubcfi(/6/2)".into(),
+            None,
+            0.5,
+        )
+        .expect_err("epub_cfi rejected for TXT");
+        assert!(wrong_kind.starts_with("VALIDATION_ERROR:"));
+
+        // Reject malformed JSON for txt_anchor
+        let bad_payload = save_reading_location(
+            &db,
+            "txt-book".into(),
+            "txt_anchor".into(),
+            1,
+            "{\"bad\":true}".into(),
+            None,
+            0.5,
+        )
+        .expect_err("malformed payload rejected");
+        assert!(bad_payload.starts_with("VALIDATION_ERROR:"));
     }
 }

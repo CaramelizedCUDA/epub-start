@@ -1,14 +1,16 @@
 use std::path::Path;
 
 use super::capabilities::{
-    FormatMetadata, MetadataProvider, ResourceContent, ResourceProvider, SearchContentProvider,
-    SearchExtraction,
+    FormatMetadata, MetadataProvider, ResourceContent, ResourceMeta, ResourceProvider,
+    ResourceSlice, SearchContentProvider, SearchExtraction,
 };
 use super::epub::EpubFormatHandler;
+use super::txt::TxtFormatHandler;
 use crate::source::ReadSeek;
 
 pub enum ActiveFormat {
     Epub(EpubFormatHandler),
+    Txt(TxtFormatHandler),
 }
 
 impl ActiveFormat {
@@ -19,6 +21,7 @@ impl ActiveFormat {
     ) -> Result<FormatMetadata, String> {
         match self {
             Self::Epub(handler) => handler.parse_metadata(reader, cover_cache),
+            Self::Txt(handler) => handler.parse_metadata(reader, cover_cache),
         }
     }
 
@@ -29,6 +32,44 @@ impl ActiveFormat {
     ) -> Result<ResourceContent, String> {
         match self {
             Self::Epub(handler) => handler.read_resource(reader, entry_path),
+            Self::Txt(handler) => handler.read_resource(reader, entry_path),
+        }
+    }
+
+    pub fn read_resource_meta(
+        &self,
+        reader: Box<dyn ReadSeek>,
+        entry_path: &str,
+    ) -> Result<Option<ResourceMeta>, String> {
+        match self {
+            Self::Epub(handler) => handler.read_resource_meta(reader, entry_path),
+            Self::Txt(handler) => handler.read_resource_meta(reader, entry_path),
+        }
+    }
+
+    pub fn read_resource_range(
+        &self,
+        reader: Box<dyn ReadSeek>,
+        entry_path: &str,
+        start: u64,
+        end_inclusive: Option<u64>,
+        max_chunk_bytes: u64,
+    ) -> Result<Option<ResourceSlice>, String> {
+        match self {
+            Self::Epub(handler) => handler.read_resource_range(
+                reader,
+                entry_path,
+                start,
+                end_inclusive,
+                max_chunk_bytes,
+            ),
+            Self::Txt(handler) => handler.read_resource_range(
+                reader,
+                entry_path,
+                start,
+                end_inclusive,
+                max_chunk_bytes,
+            ),
         }
     }
 
@@ -39,6 +80,7 @@ impl ActiveFormat {
     ) -> Result<SearchExtraction, String> {
         match self {
             Self::Epub(handler) => handler.extract_search_documents(reader, cancelled),
+            Self::Txt(handler) => handler.extract_search_documents(reader, cancelled),
         }
     }
 }

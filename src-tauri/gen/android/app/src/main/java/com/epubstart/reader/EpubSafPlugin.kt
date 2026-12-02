@@ -23,6 +23,27 @@ class UriArgs {
 @TauriPlugin
 class EpubSafPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
+    fun pickImportSources(invoke: Invoke) {
+        Log.d("EpubSafPlugin", "[BOOK-IMPORT] pickImportSources: launching ACTION_OPEN_DOCUMENT")
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "application/epub+zip",
+                    "text/plain",
+                    "application/zip",
+                    "application/octet-stream",
+                ),
+            )
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "pickEpubResult")
+    }
+
+    @Command
     fun pickEpub(invoke: Invoke) {
         Log.d("EpubSafPlugin", "[EPUB-IMPORT] pickEpub: launching ACTION_OPEN_DOCUMENT")
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {

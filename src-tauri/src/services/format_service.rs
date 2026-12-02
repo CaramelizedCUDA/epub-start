@@ -1,7 +1,9 @@
 use std::path::{Component, Path};
 
 use crate::db::models::{Book, BookFormat};
-use crate::formats::{self, FormatMetadata, ResourceContent};
+use crate::formats::{
+    self, FormatMetadata, ResourceContent, ResourceMeta, ResourceSlice, MAX_STREAM_RANGE_BYTES,
+};
 use crate::source::ReadSeek;
 
 pub fn parse_book_metadata(
@@ -18,6 +20,30 @@ pub fn read_book_resource(
     entry_path: &str,
 ) -> Result<ResourceContent, String> {
     formats::active_format(&book.format)?.read_resource(reader, entry_path)
+}
+
+pub fn read_book_resource_meta(
+    book: &Book,
+    reader: Box<dyn ReadSeek>,
+    entry_path: &str,
+) -> Result<Option<ResourceMeta>, String> {
+    formats::active_format(&book.format)?.read_resource_meta(reader, entry_path)
+}
+
+pub fn read_book_resource_range(
+    book: &Book,
+    reader: Box<dyn ReadSeek>,
+    entry_path: &str,
+    start: u64,
+    end_inclusive: Option<u64>,
+) -> Result<Option<ResourceSlice>, String> {
+    formats::active_format(&book.format)?.read_resource_range(
+        reader,
+        entry_path,
+        start,
+        end_inclusive,
+        MAX_STREAM_RANGE_BYTES,
+    )
 }
 
 pub fn normalize_entry_path(path: &str) -> Result<String, String> {

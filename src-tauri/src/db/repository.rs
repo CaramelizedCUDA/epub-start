@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 use super::models::{
     Book, BookFormat, BookReadingSettings, BookStatus, Note, ReadingProgress, ReadingSettings,
-    SourceKind,
+    SourceKind, TxtBookEncodingState,
 };
 
 // ── Row mapping helpers ──────────────────────────────────────────
@@ -25,6 +25,7 @@ pub(super) fn row_to_book(row: &rusqlite::Row) -> SqliteResult<Book> {
     let source_kind = match source_kind_str.as_str() {
         "desktop_path" => SourceKind::DesktopPath,
         "android_content_uri" => SourceKind::AndroidContentUri,
+        "managed_original" => SourceKind::ManagedOriginal,
         _ => SourceKind::DesktopPath,
     };
 
@@ -225,6 +226,10 @@ fn row_to_reading_progress(row: &rusqlite::Row) -> SqliteResult<ReadingProgress>
     Ok(ReadingProgress {
         book_id: row.get("book_id")?,
         location_cfi: row.get("location_cfi")?,
+        location_kind: row.get("location_kind")?,
+        location_version: row.get("location_version")?,
+        location_payload: row.get("location_payload")?,
+        content_revision: row.get("content_revision")?,
         progression: row.get("progression")?,
         updated_at: row.get("updated_at")?,
     })
@@ -245,17 +250,87 @@ pub fn get_reading_progress(
 
 pub fn upsert_reading_progress(conn: &Connection, progress: &ReadingProgress) -> SqliteResult<()> {
     conn.execute(
-        "INSERT INTO reading_progress (book_id, location_cfi, progression, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO reading_progress (
+            book_id, location_cfi, location_kind, location_version,
+            location_payload, content_revision, progression, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(book_id) DO UPDATE SET
            location_cfi = excluded.location_cfi,
+           location_kind = excluded.location_kind,
+           location_version = excluded.location_version,
+           location_payload = excluded.location_payload,
+           content_revision = excluded.content_revision,
            progression = excluded.progression,
            updated_at = excluded.updated_at",
         params![
             progress.book_id,
             progress.location_cfi,
+            progress.location_kind,
+            progress.location_version,
+            progress.location_payload,
+            progress.content_revision,
             progress.progression,
             progress.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+// ── TXT book metadata ────────────────────────────────────────────
+
+pub fn get_txt_book_metadata(
+    conn: &Connection,
+    book_id: &str,
+) -> SqliteResult<Option<TxtBookEncodingState>> {
+    conn.query_row(
+        "SELECT book_id, encoding_override, detected_encoding, content_revision, updated_at
+         FROM txt_book_metadata WHERE book_id = ?1",
+        params![book_id],
+        |row| {
+            let encoding_override: String = row.get(1)?;
+            let detected_encoding: String = row.get(2)?;
+            let effective_encoding = if encoding_override == "auto" {
+                detected_encoding.clone()
+            } else {
+                encoding_override.clone()
+            };
+            Ok(TxtBookEncodingState {
+                book_id: row.get(0)?,
+                encoding_override,
+                detected_encoding,
+                effective_encoding,
+                content_revision: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn upsert_txt_book_metadata(
+    conn: &Connection,
+    book_id: &str,
+    encoding_override: &str,
+    detected_encoding: &str,
+    content_revision: &str,
+    updated_at: i64,
+) -> SqliteResult<()> {
+    conn.execute(
+        "INSERT INTO txt_book_metadata (
+            book_id, encoding_override, detected_encoding, content_revision, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(book_id) DO UPDATE SET
+           encoding_override = excluded.encoding_override,
+           detected_encoding = excluded.detected_encoding,
+           content_revision = excluded.content_revision,
+           updated_at = excluded.updated_at",
+        params![
+            book_id,
+            encoding_override,
+            detected_encoding,
+            content_revision,
+            updated_at,
         ],
     )?;
     Ok(())
@@ -286,19 +361,26 @@ pub fn upsert_reading_progress_and_state(
 }
 
 pub fn list_notes(conn: &Connection, book_id: &str) -> SqliteResult<Vec<Note>> {
-    let mut stmt = conn.prepare("SELECT id, book_id, cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at FROM notes WHERE book_id = ?1 ORDER BY created_at")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, book_id, anchor_kind, anchor_payload, content_revision,
+                cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at
+         FROM notes WHERE book_id = ?1 ORDER BY created_at",
+    )?;
     let rows = stmt.query_map(params![book_id], |row| {
         Ok(Note {
             id: row.get(0)?,
             book_id: row.get(1)?,
-            cfi_start: row.get(2)?,
-            cfi_end: row.get(3)?,
-            cfi_range: row.get(4)?,
-            selected_text: row.get(5)?,
-            content: row.get(6)?,
-            color: row.get(7)?,
-            created_at: row.get(8)?,
-            updated_at: row.get(9)?,
+            anchor_kind: row.get(2)?,
+            anchor_payload: row.get(3)?,
+            content_revision: row.get(4)?,
+            cfi_start: row.get(5)?,
+            cfi_end: row.get(6)?,
+            cfi_range: row.get(7)?,
+            selected_text: row.get(8)?,
+            content: row.get(9)?,
+            color: row.get(10)?,
+            created_at: row.get(11)?,
+            updated_at: row.get(12)?,
         })
     })?;
     rows.collect()
@@ -306,20 +388,25 @@ pub fn list_notes(conn: &Connection, book_id: &str) -> SqliteResult<Vec<Note>> {
 
 pub fn find_note_by_id(conn: &Connection, note_id: &str) -> SqliteResult<Option<Note>> {
     conn.query_row(
-        "SELECT id, book_id, cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at FROM notes WHERE id = ?1",
+        "SELECT id, book_id, anchor_kind, anchor_payload, content_revision,
+                cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at
+         FROM notes WHERE id = ?1",
         params![note_id],
         |row| {
             Ok(Note {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
-                cfi_start: row.get(2)?,
-                cfi_end: row.get(3)?,
-                cfi_range: row.get(4)?,
-                selected_text: row.get(5)?,
-                content: row.get(6)?,
-                color: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
+                anchor_kind: row.get(2)?,
+                anchor_payload: row.get(3)?,
+                content_revision: row.get(4)?,
+                cfi_start: row.get(5)?,
+                cfi_end: row.get(6)?,
+                cfi_range: row.get(7)?,
+                selected_text: row.get(8)?,
+                content: row.get(9)?,
+                color: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
             })
         },
     )
@@ -327,12 +414,51 @@ pub fn find_note_by_id(conn: &Connection, note_id: &str) -> SqliteResult<Option<
 }
 
 pub fn insert_note(conn: &Connection, note: &Note) -> SqliteResult<()> {
-    conn.execute("INSERT INTO notes (id, book_id, cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![note.id, note.book_id, note.cfi_start, note.cfi_end, note.cfi_range, note.selected_text, note.content, note.color, note.created_at, note.updated_at])?;
+    conn.execute(
+        "INSERT INTO notes (
+            id, book_id, anchor_kind, anchor_payload, content_revision,
+            cfi_start, cfi_end, cfi_range, selected_text, content, color, created_at, updated_at
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![
+            note.id,
+            note.book_id,
+            note.anchor_kind,
+            note.anchor_payload,
+            note.content_revision,
+            note.cfi_start,
+            note.cfi_end,
+            note.cfi_range,
+            note.selected_text,
+            note.content,
+            note.color,
+            note.created_at,
+            note.updated_at,
+        ],
+    )?;
     Ok(())
 }
 
 pub fn update_note(conn: &Connection, note: &Note) -> SqliteResult<()> {
-    conn.execute("UPDATE notes SET cfi_start=?1,cfi_end=?2,cfi_range=?3,selected_text=?4,content=?5,color=?6,updated_at=?7 WHERE id=?8", params![note.cfi_start, note.cfi_end, note.cfi_range, note.selected_text, note.content, note.color, note.updated_at, note.id])?;
+    conn.execute(
+        "UPDATE notes SET
+            anchor_kind=?1, anchor_payload=?2, content_revision=?3,
+            cfi_start=?4, cfi_end=?5, cfi_range=?6, selected_text=?7,
+            content=?8, color=?9, updated_at=?10
+         WHERE id=?11",
+        params![
+            note.anchor_kind,
+            note.anchor_payload,
+            note.content_revision,
+            note.cfi_start,
+            note.cfi_end,
+            note.cfi_range,
+            note.selected_text,
+            note.content,
+            note.color,
+            note.updated_at,
+            note.id,
+        ],
+    )?;
     Ok(())
 }
 
@@ -521,6 +647,10 @@ mod tests {
             &ReadingProgress {
                 book_id: book.id.clone(),
                 location_cfi: Some("epubcfi(/6/4)".into()),
+                location_kind: Some("epub_cfi".into()),
+                location_version: Some(1),
+                location_payload: None,
+                content_revision: None,
                 progression: Some(0.4),
                 updated_at: 1,
             },
@@ -547,6 +677,10 @@ mod tests {
             &ReadingProgress {
                 book_id: book.id.clone(),
                 location_cfi: Some("epubcfi(/6/8)".into()),
+                location_kind: Some("epub_cfi".into()),
+                location_version: Some(1),
+                location_payload: None,
+                content_revision: None,
                 progression: Some(0.6),
                 updated_at: 1,
             },
@@ -613,6 +747,10 @@ mod tests {
         let rp = ReadingProgress {
             book_id: "b6".to_string(),
             location_cfi: Some("/6/4[chap01]!/4/2".to_string()),
+            location_kind: Some("epub_cfi".into()),
+            location_version: Some(1),
+            location_payload: None,
+            content_revision: None,
             progression: Some(0.5),
             updated_at: 1_700_000_000_000,
         };
@@ -626,6 +764,10 @@ mod tests {
         let rp2 = ReadingProgress {
             book_id: "b6".to_string(),
             location_cfi: Some("/6/4[chap02]!/4/2".to_string()),
+            location_kind: Some("epub_cfi".into()),
+            location_version: Some(1),
+            location_payload: None,
+            content_revision: None,
             progression: Some(0.75),
             updated_at: 1_700_000_001_000,
         };
@@ -646,6 +788,10 @@ mod tests {
         let rp = ReadingProgress {
             book_id: "b7".to_string(),
             location_cfi: Some("/6/4".to_string()),
+            location_kind: Some("epub_cfi".into()),
+            location_version: Some(1),
+            location_payload: None,
+            content_revision: None,
             progression: Some(0.3),
             updated_at: 1_700_000_000_000,
         };
@@ -671,8 +817,11 @@ mod tests {
             &Note {
                 id: "note-1".into(),
                 book_id: "b7n".into(),
-                cfi_start: "epubcfi(/6/4)".into(),
-                cfi_end: "epubcfi(/6/6)".into(),
+                anchor_kind: "epub_cfi".into(),
+                anchor_payload: None,
+                content_revision: None,
+                cfi_start: Some("epubcfi(/6/4)".into()),
+                cfi_end: Some("epubcfi(/6/6)".into()),
                 cfi_range: None,
                 selected_text: "words".into(),
                 content: "".into(),

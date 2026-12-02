@@ -278,14 +278,15 @@ pub fn search_series(
         let pattern = format!("%{}%", escape_like_pattern(&query));
         let mut stmt = conn
             .prepare(
-                "SELECT d.book_id, d.spine_index, d.href, d.title,
+                "SELECT d.book_id, d.locator_kind, d.locator_key, d.locator_payload,
+                        d.spine_index, d.href, d.title,
                         substr(d.body, 1, 240), NULL
                  FROM search_documents d JOIN book_series bs ON bs.book_id=d.book_id
                  JOIN search_index_state s ON s.book_id=d.book_id
                  WHERE bs.series_id=?1 AND s.status='ready'
                    AND (d.title COLLATE NOCASE LIKE ?2 ESCAPE '\\'
                         OR d.body COLLATE NOCASE LIKE ?2 ESCAPE '\\')
-                 ORDER BY d.book_id, d.spine_index LIMIT ?3",
+                 ORDER BY d.book_id, COALESCE(d.spine_index, d.id) LIMIT ?3",
             )
             .map_err(|_| "INTERNAL_ERROR: search query failed".to_string())?;
         let rows = stmt
@@ -298,7 +299,8 @@ pub fn search_series(
         let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
         let mut stmt = conn
             .prepare(
-                "SELECT d.book_id, d.spine_index, d.href, d.title,
+                "SELECT d.book_id, d.locator_kind, d.locator_key, d.locator_payload,
+                        d.spine_index, d.href, d.title,
                         snippet(search_documents_fts, 1, '[', ']', '…', 24), NULL
                  FROM search_documents_fts
                  JOIN search_documents d ON d.id=search_documents_fts.rowid
@@ -306,7 +308,7 @@ pub fn search_series(
                  JOIN search_index_state s ON s.book_id=d.book_id
                  WHERE bs.series_id=?1 AND s.status='ready'
                    AND search_documents_fts MATCH ?2
-                 ORDER BY d.book_id, d.spine_index LIMIT ?3",
+                 ORDER BY d.book_id, COALESCE(d.spine_index, d.id) LIMIT ?3",
             )
             .map_err(|_| "INTERNAL_ERROR: search query failed".to_string())?;
         let rows = stmt
@@ -333,12 +335,31 @@ fn escape_like_pattern(query: &str) -> String {
 fn map_result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
     Ok(SearchResult {
         book_id: row.get(0)?,
-        spine_index: row.get(1)?,
-        href: row.get(2)?,
-        title: row.get(3)?,
-        snippet: row.get(4)?,
-        cfi: row.get(5)?,
+        locator_kind: row.get(1)?,
+        locator_key: row.get(2)?,
+        locator_payload: row.get(3)?,
+        spine_index: row.get(4)?,
+        href: row.get(5)?,
+        title: row.get(6)?,
+        snippet: row.get(7)?,
+        cfi: row.get(8)?,
     })
+}
+
+fn build_search_fingerprint_json(
+    fingerprint: &crate::source::SourceFingerprint,
+    txt_meta: Option<&crate::db::models::TxtBookEncodingState>,
+) -> Result<String, String> {
+    match txt_meta {
+        None => serde_json::to_string(fingerprint)
+            .map_err(|_| "INTERNAL_ERROR: search fingerprint encoding failed".to_string()),
+        Some(meta) => serde_json::to_string(&serde_json::json!({
+            "source": fingerprint,
+            "effective_encoding": meta.effective_encoding,
+            "content_revision": meta.content_revision,
+        }))
+        .map_err(|_| "INTERNAL_ERROR: search fingerprint encoding failed".to_string()),
+    }
 }
 
 fn build_series_index<R: Runtime>(
@@ -375,8 +396,16 @@ fn build_series_index<R: Runtime>(
                 continue;
             }
         };
-        let fingerprint_json = serde_json::to_string(&fingerprint)
-            .map_err(|_| "INTERNAL_ERROR: search fingerprint encoding failed".to_string())?;
+        let txt_meta = if matches!(book.format, crate::db::models::BookFormat::Txt) {
+            let conn = db
+                .lock()
+                .map_err(|_| "INTERNAL_ERROR: db lock poisoned".to_string())?;
+            repository::get_txt_book_metadata(&conn, &book.id)
+                .map_err(|_| "INTERNAL_ERROR: txt metadata query failed".to_string())?
+        } else {
+            None
+        };
+        let fingerprint_json = build_search_fingerprint_json(&fingerprint, txt_meta.as_ref())?;
         if !rebuild && is_ready_with_fingerprint(db, &book.id, &fingerprint_json)? {
             continue;
         }
@@ -388,10 +417,19 @@ fn build_series_index<R: Runtime>(
                 continue;
             }
         };
-        let extraction = match crate::formats::active_format(&book.format).and_then(|format| {
+        let extraction = match if let Some(meta) = &txt_meta {
             let mut is_cancelled = || cancelled.load(Ordering::Acquire);
-            format.extract_search_documents(reader, &mut is_cancelled)
-        }) {
+            crate::formats::txt::extract_txt_search_documents_with_encoding(
+                reader,
+                &meta.effective_encoding,
+                &mut is_cancelled,
+            )
+        } else {
+            crate::formats::active_format(&book.format).and_then(|format| {
+                let mut is_cancelled = || cancelled.load(Ordering::Acquire);
+                format.extract_search_documents(reader, &mut is_cancelled)
+            })
+        } {
             Ok(extraction) => extraction,
             Err(error) => {
                 if error.starts_with("BOOK_RESOURCE_LIMIT_EXCEEDED:") {
@@ -482,10 +520,13 @@ fn persist_documents_with_budget(
         conn.execute("DELETE FROM search_documents WHERE book_id=?1", [book_id])?;
         for document in &extraction.documents {
             conn.execute(
-                "INSERT INTO search_documents (book_id, spine_index, href, title, body, cfi)
-                 VALUES (?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO search_documents (book_id, locator_kind, locator_key, locator_payload, spine_index, href, title, body, cfi)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     book_id,
+                    document.locator_kind,
+                    document.locator_key,
+                    document.locator_payload,
                     document.spine_index,
                     document.href,
                     document.title,
@@ -574,7 +615,9 @@ fn extraction_bytes(extraction: &SearchExtraction) -> Result<u64, String> {
             total
                 .checked_add(document.title.len() as u64)
                 .and_then(|value| value.checked_add(document.body.len() as u64))
-                .and_then(|value| value.checked_add(document.href.len() as u64))
+                .and_then(|value| {
+                    value.checked_add(document.href.as_deref().unwrap_or("").len() as u64)
+                })
                 .and_then(|value| {
                     value.checked_add(document.cfi.as_deref().unwrap_or("").len() as u64)
                 })
@@ -760,8 +803,8 @@ mod tests {
         conn.execute("INSERT INTO book_series VALUES ('b1','s1','',0)", [])
             .unwrap();
         conn.execute(
-            "INSERT INTO search_documents (book_id,spine_index,href,title,body,cfi)
-             VALUES ('b1',0,'chapter.xhtml','第一章','你好世界 Rust 搜索','epubcfi(/6/2)')",
+            "INSERT INTO search_documents (book_id,locator_kind,locator_key,locator_payload,spine_index,href,title,body,cfi)
+             VALUES ('b1','epub_spine','0','{}',0,'chapter.xhtml','第一章','你好世界 Rust 搜索','epubcfi(/6/2)')",
             [],
         )
         .unwrap();
@@ -983,8 +1026,11 @@ mod tests {
         let db = seeded_db();
         let extraction = SearchExtraction {
             documents: vec![SearchDocument {
-                spine_index: 0,
-                href: "new.xhtml".into(),
+                locator_kind: "epub_spine".into(),
+                locator_key: "0".into(),
+                locator_payload: r#"{"spine_index":0,"href":"new.xhtml"}"#.into(),
+                spine_index: Some(0),
+                href: Some("new.xhtml".into()),
                 title: "new".into(),
                 body: "new body".into(),
                 cfi: Some("epubcfi(/6/2)".into()),
@@ -1027,8 +1073,8 @@ mod tests {
         conn.execute("INSERT INTO book_series VALUES ('b2','s1','',1)", [])
             .unwrap();
         conn.execute(
-            "INSERT INTO search_documents (book_id,spine_index,href,title,body,cfi)
-             VALUES ('b2',0,'b2.xhtml','','界界界界',NULL)",
+            "INSERT INTO search_documents (book_id,locator_kind,locator_key,locator_payload,spine_index,href,title,body,cfi)
+             VALUES ('b2','epub_spine','0','{}',0,'b2.xhtml','','界界界界',NULL)",
             [],
         )
         .unwrap();
@@ -1144,5 +1190,74 @@ mod tests {
         let error =
             SqlError::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), None);
         assert!(map_search_sql_error("write", error).starts_with("INTERNAL_ERROR:"));
+    }
+
+    #[test]
+    fn txt_encoding_override_changes_search_fingerprint_and_txt_segment_results_have_null_epub_fields(
+    ) {
+        let fp = crate::source::SourceFingerprint {
+            source_locator: "/novel.txt".into(),
+            file_size_bytes: 1024,
+            last_modified_ts: 99,
+            head_sample: b"hello".to_vec(),
+        };
+        let meta_utf8 = crate::db::models::TxtBookEncodingState {
+            book_id: "t1".into(),
+            encoding_override: "auto".into(),
+            detected_encoding: "utf-8".into(),
+            effective_encoding: "utf-8".into(),
+            content_revision: "sha256:aaa:enc:utf-8".into(),
+            updated_at: 1,
+        };
+        let meta_gb = crate::db::models::TxtBookEncodingState {
+            encoding_override: "gb18030".into(),
+            effective_encoding: "gb18030".into(),
+            content_revision: "sha256:aaa:enc:gb18030".into(),
+            ..meta_utf8.clone()
+        };
+        let fp_utf8 = build_search_fingerprint_json(&fp, Some(&meta_utf8)).expect("fp utf8");
+        let fp_gb = build_search_fingerprint_json(&fp, Some(&meta_gb)).expect("fp gb");
+        assert_ne!(
+            fp_utf8, fp_gb,
+            "changing TXT encoding must invalidate search fingerprint"
+        );
+
+        let db = seeded_db();
+        {
+            let conn = db.lock().expect("lock db");
+            conn.execute(
+                "INSERT INTO books (id,title,authors_json,format,source_locator,source_kind,file_size_bytes,last_modified_ts,status,added_at,updated_at)
+                 VALUES ('t1','TXT 卷','[]','txt','/t1.txt','desktop_path',100,1,'available',1,1)",
+                [],
+            )
+            .expect("insert txt book");
+            conn.execute("INSERT INTO book_series VALUES ('t1','s1','',1)", [])
+                .expect("link series");
+            conn.execute(
+                "INSERT INTO search_documents (book_id,locator_kind,locator_key,locator_payload,spine_index,href,title,body,cfi)
+                 VALUES ('t1','txt_segment','seg-0','{\"segment_index\":0,\"char_start\":12}',NULL,NULL,'第一章','纯文本星海搜索测试',NULL)",
+                [],
+            )
+            .expect("insert txt search doc");
+            conn.execute(
+                "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+                [],
+            )
+            .expect("rebuild fts");
+            conn.execute(
+                "INSERT INTO search_index_state VALUES ('t1',?1,'ready',1,1,NULL,2)",
+                [&fp_utf8],
+            )
+            .expect("insert index state");
+        }
+
+        let hits = search_series(&db, "s1", "星海搜索".into(), None).expect("search txt series");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].book_id, "t1");
+        assert_eq!(hits[0].locator_kind, "txt_segment");
+        assert_eq!(hits[0].locator_key, "seg-0");
+        assert_eq!(hits[0].spine_index, None);
+        assert_eq!(hits[0].href, None);
+        assert!(hits[0].locator_payload.contains("\"char_start\":12"));
     }
 }

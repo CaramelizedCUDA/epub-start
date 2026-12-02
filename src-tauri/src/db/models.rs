@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BookFormat {
     Epub,
@@ -15,6 +15,65 @@ pub enum BookFormat {
 pub enum SourceKind {
     DesktopPath,
     AndroidContentUri,
+    ManagedOriginal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingModel {
+    Reflowable,
+    FixedPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatCapabilities {
+    pub reading_model: ReadingModel,
+    pub toc: bool,
+    pub search: bool,
+    pub notes: bool,
+    pub encoding_override: bool,
+    pub image_export: bool,
+}
+
+impl FormatCapabilities {
+    pub fn for_format(format: &BookFormat) -> Self {
+        match format {
+            BookFormat::Epub => Self {
+                reading_model: ReadingModel::Reflowable,
+                toc: true,
+                search: true,
+                notes: true,
+                encoding_override: false,
+                image_export: true,
+            },
+            BookFormat::Txt => Self {
+                reading_model: ReadingModel::Reflowable,
+                toc: true,
+                search: true,
+                notes: true,
+                encoding_override: true,
+                image_export: false,
+            },
+            BookFormat::Pdf | BookFormat::Cbz | BookFormat::Cbr => Self {
+                reading_model: ReadingModel::FixedPage,
+                toc: false,
+                search: false,
+                notes: false,
+                encoding_override: false,
+                image_export: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxtBookEncodingState {
+    pub book_id: String,
+    pub encoding_override: String,
+    pub detected_encoding: String,
+    pub effective_encoding: String,
+    pub content_revision: String,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +151,10 @@ pub struct SelectedSource {
 pub struct ReadingProgress {
     pub book_id: String,
     pub location_cfi: Option<String>,
+    pub location_kind: Option<String>,
+    pub location_version: Option<i64>,
+    pub location_payload: Option<String>,
+    pub content_revision: Option<String>,
     pub progression: Option<f64>,
     pub updated_at: i64,
 }
@@ -101,14 +164,26 @@ pub struct ReadingProgress {
 pub struct OpenBookResult {
     pub book: Book,
     pub epub_root_url: String,
+    pub capabilities: FormatCapabilities,
+    pub txt_encoding: Option<TxtBookEncodingState>,
+}
+
+fn default_epub_cfi_anchor_kind() -> String {
+    "epub_cfi".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
     pub id: String,
     pub book_id: String,
-    pub cfi_start: String,
-    pub cfi_end: String,
+    #[serde(default = "default_epub_cfi_anchor_kind")]
+    pub anchor_kind: String,
+    #[serde(default)]
+    pub anchor_payload: Option<String>,
+    #[serde(default)]
+    pub content_revision: Option<String>,
+    pub cfi_start: Option<String>,
+    pub cfi_end: Option<String>,
     pub cfi_range: Option<String>,
     pub selected_text: String,
     pub content: String,
@@ -120,8 +195,17 @@ pub struct Note {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateNoteInput {
     pub book_id: String,
-    pub cfi_start: String,
-    pub cfi_end: String,
+    #[serde(default = "default_epub_cfi_anchor_kind")]
+    pub anchor_kind: String,
+    #[serde(default)]
+    pub anchor_payload: Option<String>,
+    #[serde(default)]
+    pub content_revision: Option<String>,
+    #[serde(default)]
+    pub cfi_start: Option<String>,
+    #[serde(default)]
+    pub cfi_end: Option<String>,
+    #[serde(default)]
     pub cfi_range: Option<String>,
     pub selected_text: String,
     pub content: String,
@@ -131,12 +215,59 @@ pub struct CreateNoteInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateNoteInput {
     pub id: String,
-    pub cfi_start: String,
-    pub cfi_end: String,
+    #[serde(default = "default_epub_cfi_anchor_kind")]
+    pub anchor_kind: String,
+    #[serde(default)]
+    pub anchor_payload: Option<String>,
+    #[serde(default)]
+    pub content_revision: Option<String>,
+    #[serde(default)]
+    pub cfi_start: Option<String>,
+    #[serde(default)]
+    pub cfi_end: Option<String>,
+    #[serde(default)]
     pub cfi_range: Option<String>,
     pub selected_text: String,
     pub content: String,
     pub color: String,
+}
+
+// Multi-format import pipeline models (P3.1+)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportCandidate {
+    pub candidate_id: String,
+    pub suggested_title: String,
+    pub detected_format: Option<BookFormat>,
+    pub file_size_bytes: i64,
+    pub detected_encoding: Option<String>,
+    pub importable: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportInspectionResult {
+    pub inspection_id: String,
+    pub candidates: Vec<ImportCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportCandidateSelection {
+    pub candidate_id: String,
+    #[serde(default)]
+    pub encoding_override: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportCandidateFailure {
+    pub candidate_id: String,
+    pub suggested_title: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitImportResult {
+    pub imported: Vec<Book>,
+    pub failed: Vec<ImportCandidateFailure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,8 +460,11 @@ pub struct SearchIndexStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
     pub book_id: String,
-    pub spine_index: i64,
-    pub href: String,
+    pub locator_kind: String,
+    pub locator_key: String,
+    pub locator_payload: String,
+    pub spine_index: Option<i64>,
+    pub href: Option<String>,
     pub title: String,
     pub snippet: String,
     /// B2 keeps this null; EPUB.js resolves an exact CFI after opening `href`.

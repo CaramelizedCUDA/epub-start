@@ -35,6 +35,8 @@ pub fn run() {
             std::fs::create_dir_all(&app_data_dir)
                 .map_err(|e| format!("failed to create app data dir: {}", e))?;
 
+            let instance_lock = platform::acquire_instance_lock(&app_data_dir)?;
+
             let db_path = app_data_dir.join("epubstart.db");
             let conn = Connection::open(&db_path)
                 .map_err(|e| format!("failed to open database: {}", e))?;
@@ -51,10 +53,12 @@ pub fn run() {
                 .map_err(|e| format!("search recovery failed: {}", e))?;
 
             app.manage(AppState {
+                _instance_lock: instance_lock,
                 db,
                 cover_cache,
                 source_manager,
                 search_tasks: services::SearchTaskRegistry::default(),
+                import_inspections: services::ImportInspectionRegistry::default(),
             });
 
             Ok(())
@@ -62,6 +66,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::select_epub_sources::select_epub_sources,
             commands::import_book::import_book,
+            commands::multiformat::select_import_sources,
+            commands::multiformat::inspect_import_sources,
+            commands::multiformat::commit_import_candidates,
+            commands::multiformat::save_reading_location,
+            commands::multiformat::set_txt_book_encoding,
             commands::list_books::list_books,
             commands::open_book::open_book,
             commands::relocate_book::relocate_book,

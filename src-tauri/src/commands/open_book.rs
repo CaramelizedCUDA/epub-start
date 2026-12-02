@@ -10,5 +10,5 @@ pub fn open_book(
     state: tauri::State<AppState>,
     book_id: String,
 ) -> Result<OpenBookResult, String> {
-    services::open_book(&app, &state.db, &book_id)
+    services::open_book(&app, &state.db, &state.source_manager, &book_id)
 }

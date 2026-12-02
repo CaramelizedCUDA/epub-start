@@ -227,8 +227,8 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         db.execute(
-            "INSERT INTO search_documents (book_id, spine_index, href, title, body, cfi)
-             VALUES (?1, 0, ?2, ?3, ?4, NULL)",
+            "INSERT INTO search_documents (book_id, locator_kind, locator_key, locator_payload, spine_index, href, title, body, cfi)
+             VALUES (?1, 'epub_spine', '0', '{}', 0, ?2, ?3, ?4, NULL)",
             params!["b1", "c.xhtml", "Title", "你好"],
         )
         .map_err(|error| error.to_string())?;

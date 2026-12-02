@@ -56,6 +56,19 @@ fn plugin<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, EpubSaf<R>> {
     app.state::<EpubSaf<R>>()
 }
 
+pub async fn select_import_sources<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Vec<SelectedSource>, String> {
+    eprintln!("[BOOK-IMPORT] select_import_sources: opening picker");
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin_async::<PickResponse>("pickImportSources", ())
+        .await
+        .map_err(|error| format!("SAF_PERMISSION_DENIED: Android picker failed: {error}"))?;
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    super::selection_from_picker_response(response.cancelled, response.source_locator)
+}
+
 pub async fn select_epub_sources<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<Vec<SelectedSource>, String> {
@@ -79,6 +92,19 @@ pub async fn select_epub_sources<R: Runtime>(
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     super::selection_from_picker_response(response.cancelled, response.source_locator)
+}
+
+pub fn acquire_instance_lock(
+    _app_data_dir: &std::path::Path,
+) -> Result<Option<std::fs::File>, String> {
+    Ok(None)
+}
+
+pub fn validate_source_file<R: Runtime>(
+    app: &AppHandle<R>,
+    source_locator: &str,
+) -> Result<FileMetadata, String> {
+    validate_epub_source(app, source_locator)
 }
 
 pub fn validate_epub_source<R: Runtime>(

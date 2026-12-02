@@ -698,9 +698,18 @@ pub fn extract_search_documents<R: Read + Seek, F: FnMut() -> bool>(
         match html_text(&bytes) {
             Ok((parsed_title, body)) => {
                 if !body.is_empty() {
+                    let spine_index = index as i64;
+                    let locator_payload = serde_json::json!({
+                        "spine_index": spine_index,
+                        "href": &item.href,
+                    })
+                    .to_string();
                     extraction.documents.push(SearchDocument {
-                        spine_index: index as i64,
-                        href: item.href,
+                        locator_kind: "epub_spine".into(),
+                        locator_key: spine_index.to_string(),
+                        locator_payload,
+                        spine_index: Some(spine_index),
+                        href: Some(item.href),
                         title: if parsed_title.is_empty() {
                             item.title
                         } else {
@@ -1173,11 +1182,11 @@ mod tests {
             extract_search_documents(std::io::Cursor::new(build_search_epub()), || false).unwrap();
         assert_eq!(extraction.total_documents, 2);
         assert_eq!(extraction.documents.len(), 2);
-        assert_eq!(extraction.documents[0].spine_index, 0);
+        assert_eq!(extraction.documents[0].spine_index, Some(0));
         assert!(extraction.documents[0].body.contains("你好世界"));
         assert_eq!(extraction.documents[0].title, "第一章");
         assert_eq!(extraction.documents[0].cfi, None);
-        assert_eq!(extraction.documents[1].spine_index, 1);
+        assert_eq!(extraction.documents[1].spine_index, Some(1));
     }
 
     #[test]

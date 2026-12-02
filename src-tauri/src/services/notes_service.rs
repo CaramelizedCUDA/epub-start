@@ -6,8 +6,18 @@ use crate::db::models::{CreateNoteInput, Note, UpdateNoteInput};
 use crate::db::repository;
 
 const MAX_CFI_LENGTH: usize = 4_096;
+const MAX_ANCHOR_PAYLOAD_BYTES: usize = 8_192;
 const MAX_SELECTED_TEXT_LENGTH: usize = 10_000;
 const MAX_CONTENT_LENGTH: usize = 20_000;
+
+#[derive(serde::Deserialize)]
+struct TxtRangeAnchorPayload {
+    char_start: u64,
+    char_end: u64,
+    byte_start: u64,
+    byte_end: u64,
+    segment_index: u64,
+}
 
 pub fn list_notes(db: &Mutex<Connection>, book_id: &str) -> Result<Vec<Note>, String> {
     let conn = lock_db(db)?;
@@ -18,6 +28,9 @@ pub fn list_notes(db: &Mutex<Connection>, book_id: &str) -> Result<Vec<Note>, St
 
 pub fn create_note(db: &Mutex<Connection>, mut input: CreateNoteInput) -> Result<Note, String> {
     normalize_note_fields(
+        &mut input.anchor_kind,
+        &mut input.anchor_payload,
+        &mut input.content_revision,
         &mut input.cfi_start,
         &mut input.cfi_end,
         &mut input.cfi_range,
@@ -31,6 +44,9 @@ pub fn create_note(db: &Mutex<Connection>, mut input: CreateNoteInput) -> Result
     let note = Note {
         id: uuid::Uuid::new_v4().to_string(),
         book_id: input.book_id,
+        anchor_kind: input.anchor_kind,
+        anchor_payload: input.anchor_payload,
+        content_revision: input.content_revision,
         cfi_start: input.cfi_start,
         cfi_end: input.cfi_end,
         cfi_range: input.cfi_range,
@@ -47,6 +63,9 @@ pub fn create_note(db: &Mutex<Connection>, mut input: CreateNoteInput) -> Result
 
 pub fn update_note(db: &Mutex<Connection>, mut input: UpdateNoteInput) -> Result<Note, String> {
     normalize_note_fields(
+        &mut input.anchor_kind,
+        &mut input.anchor_payload,
+        &mut input.content_revision,
         &mut input.cfi_start,
         &mut input.cfi_end,
         &mut input.cfi_range,
@@ -61,6 +80,9 @@ pub fn update_note(db: &Mutex<Connection>, mut input: UpdateNoteInput) -> Result
     let note = Note {
         id: input.id,
         book_id: existing.book_id,
+        anchor_kind: input.anchor_kind,
+        anchor_payload: input.anchor_payload,
+        content_revision: input.content_revision,
         cfi_start: input.cfi_start,
         cfi_end: input.cfi_end,
         cfi_range: input.cfi_range,
@@ -86,17 +108,25 @@ pub fn delete_note(db: &Mutex<Connection>, note_id: &str) -> Result<(), String> 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn normalize_note_fields(
-    cfi_start: &mut String,
-    cfi_end: &mut String,
+    anchor_kind: &mut String,
+    anchor_payload: &mut Option<String>,
+    content_revision: &mut Option<String>,
+    cfi_start: &mut Option<String>,
+    cfi_end: &mut Option<String>,
     cfi_range: &mut Option<String>,
     selected_text: &mut String,
     content: &mut String,
     color: &mut String,
 ) -> Result<(), String> {
-    *cfi_start = cfi_start.trim().to_string();
-    *cfi_end = cfi_end.trim().to_string();
-    *cfi_range = cfi_range
+    let kind = anchor_kind.trim();
+    *anchor_kind = if kind.is_empty() {
+        "epub_cfi".to_string()
+    } else {
+        kind.to_string()
+    };
+    *content_revision = content_revision
         .take()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
@@ -104,17 +134,64 @@ fn normalize_note_fields(
     *content = content.trim().to_string();
     *color = normalize_color(color)?;
 
-    if cfi_start.is_empty() || cfi_end.is_empty() {
-        return Err("VALIDATION_ERROR: note CFI must not be empty".into());
+    match anchor_kind.as_str() {
+        "epub_cfi" => {
+            let start = cfi_start
+                .take()
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default();
+            let end = cfi_end
+                .take()
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default();
+            *cfi_range = cfi_range
+                .take()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            if start.is_empty() || end.is_empty() {
+                return Err("VALIDATION_ERROR: note CFI must not be empty".into());
+            }
+            if start.chars().count() > MAX_CFI_LENGTH
+                || end.chars().count() > MAX_CFI_LENGTH
+                || cfi_range
+                    .as_deref()
+                    .is_some_and(|value| value.chars().count() > MAX_CFI_LENGTH)
+            {
+                return Err("VALIDATION_ERROR: CFI is too long".into());
+            }
+            *cfi_start = Some(start);
+            *cfi_end = Some(end);
+            *anchor_payload = None;
+        }
+        "txt_range" => {
+            let payload = anchor_payload
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    "VALIDATION_ERROR: txt_range note requires anchor_payload".to_string()
+                })?;
+            if payload.len() > MAX_ANCHOR_PAYLOAD_BYTES {
+                return Err("VALIDATION_ERROR: note anchor_payload is too long".into());
+            }
+            let parsed: TxtRangeAnchorPayload = serde_json::from_str(&payload)
+                .map_err(|_| "VALIDATION_ERROR: malformed txt_range anchor_payload".to_string())?;
+            if parsed.char_end <= parsed.char_start || parsed.byte_end < parsed.byte_start {
+                return Err("VALIDATION_ERROR: invalid txt_range anchor bounds".into());
+            }
+            let _ = parsed.segment_index;
+            *anchor_payload = Some(payload);
+            *cfi_start = None;
+            *cfi_end = None;
+            *cfi_range = None;
+        }
+        _ => {
+            return Err(format!(
+                "VALIDATION_ERROR: unsupported note anchor_kind '{anchor_kind}'"
+            ));
+        }
     }
-    if cfi_start.chars().count() > MAX_CFI_LENGTH
-        || cfi_end.chars().count() > MAX_CFI_LENGTH
-        || cfi_range
-            .as_deref()
-            .is_some_and(|value| value.chars().count() > MAX_CFI_LENGTH)
-    {
-        return Err("VALIDATION_ERROR: CFI is too long".into());
-    }
+
     if selected_text.chars().count() > MAX_SELECTED_TEXT_LENGTH {
         return Err("VALIDATION_ERROR: selected text is too long".into());
     }
@@ -169,8 +246,11 @@ mod tests {
     fn valid_input() -> CreateNoteInput {
         CreateNoteInput {
             book_id: "b".into(),
-            cfi_start: "epubcfi(/6/4[chap01]!/4[body01]/10[para05]/3:10)".into(),
-            cfi_end: "epubcfi(/6/4[chap01]!/4[body01]/10[para05]/5:2)".into(),
+            anchor_kind: "epub_cfi".into(),
+            anchor_payload: None,
+            content_revision: None,
+            cfi_start: Some("epubcfi(/6/4[chap01]!/4[body01]/10[para05]/3:10)".into()),
+            cfi_end: Some("epubcfi(/6/4[chap01]!/4[body01]/10[para05]/5:2)".into()),
             cfi_range: Some(
                 "epubcfi(/6/4[chap01]!/4[body01]/10[para05]/3:10,/6/4[chap01]!/4[body01]/10[para05]/5:2)"
                     .into(),
@@ -262,16 +342,22 @@ mod tests {
     fn note_text_contract_trims_outer_whitespace_and_preserves_literal_text() {
         let db = test_db();
         let mut input = valid_input();
-        input.cfi_start = format!(" \n{}\t", input.cfi_start);
-        input.cfi_end = format!("\t{} \n", input.cfi_end);
+        input.cfi_start = input.cfi_start.map(|v| format!(" \n{v}\t"));
+        input.cfi_end = input.cfi_end.map(|v| format!("\t{v} \n"));
         input.cfi_range = input.cfi_range.map(|value| format!(" \n{value}\t"));
         input.selected_text = " \n<strong>selected</strong>\t".into();
         input.content = " \n<script>alert('literal')</script>\t".into();
         input.color = " #ABCDEF ".into();
 
         let created = create_note(&db, input).unwrap();
-        assert!(created.cfi_start.starts_with("epubcfi("));
-        assert!(created.cfi_end.starts_with("epubcfi("));
+        assert!(created
+            .cfi_start
+            .as_deref()
+            .is_some_and(|v| v.starts_with("epubcfi(")));
+        assert!(created
+            .cfi_end
+            .as_deref()
+            .is_some_and(|v| v.starts_with("epubcfi(")));
         assert!(created
             .cfi_range
             .as_deref()
@@ -284,8 +370,11 @@ mod tests {
             &db,
             UpdateNoteInput {
                 id: created.id.clone(),
-                cfi_start: format!(" {} ", created.cfi_start),
-                cfi_end: format!(" {} ", created.cfi_end),
+                anchor_kind: "epub_cfi".into(),
+                anchor_payload: None,
+                content_revision: None,
+                cfi_start: created.cfi_start.as_deref().map(|v| format!(" {v} ")),
+                cfi_end: created.cfi_end.as_deref().map(|v| format!(" {v} ")),
                 cfi_range: Some(" \n\t ".into()),
                 selected_text: " <em>updated selection</em> ".into(),
                 content: " first line\nsecond line ".into(),
@@ -316,8 +405,8 @@ mod tests {
             ("epubcfi(/6/4)".into(), " \n\t ".into()),
         ] {
             let mut input = valid_input();
-            input.cfi_start = cfi_start;
-            input.cfi_end = cfi_end;
+            input.cfi_start = Some(cfi_start);
+            input.cfi_end = Some(cfi_end);
             let err = create_note(&db, input).unwrap_err();
             assert!(
                 err.starts_with("VALIDATION_ERROR:"),
@@ -330,7 +419,7 @@ mod tests {
     fn create_note_rejects_overlong_cfi() {
         let db = test_db();
         let mut input = valid_input();
-        input.cfi_start = "x".repeat(4_097);
+        input.cfi_start = Some("x".repeat(4_097));
         let err = create_note(&db, input).unwrap_err();
         assert!(err.contains("CFI is too long"), "unexpected error: {err}");
     }
@@ -372,15 +461,24 @@ mod tests {
     fn create_note_accepts_unicode_fields_at_character_limits() {
         let db = test_db();
         let mut input = valid_input();
-        input.cfi_start = "界".repeat(4_096);
-        input.cfi_end = "終".repeat(4_096);
+        input.cfi_start = Some("界".repeat(4_096));
+        input.cfi_end = Some("終".repeat(4_096));
         input.cfi_range = Some("範".repeat(4_096));
         input.selected_text = "選".repeat(10_000);
         input.content = "注".repeat(20_000);
 
         let note = create_note(&db, input).unwrap();
-        assert_eq!(note.cfi_start.chars().count(), 4_096);
-        assert_eq!(note.cfi_end.chars().count(), 4_096);
+        assert_eq!(
+            note.cfi_start
+                .as_deref()
+                .map(str::chars)
+                .map(Iterator::count),
+            Some(4_096)
+        );
+        assert_eq!(
+            note.cfi_end.as_deref().map(str::chars).map(Iterator::count),
+            Some(4_096)
+        );
         assert_eq!(
             note.cfi_range
                 .as_deref()
@@ -443,6 +541,9 @@ mod tests {
         let created = create_note(&db, valid_input()).unwrap();
         let update = UpdateNoteInput {
             id: created.id.clone(),
+            anchor_kind: created.anchor_kind.clone(),
+            anchor_payload: created.anchor_payload.clone(),
+            content_revision: created.content_revision.clone(),
             cfi_start: created.cfi_start.clone(),
             cfi_end: created.cfi_end.clone(),
             cfi_range: created.cfi_range.clone(),
@@ -464,6 +565,9 @@ mod tests {
         let created = create_note(&db, valid_input()).unwrap();
         let update = UpdateNoteInput {
             id: created.id.clone(),
+            anchor_kind: created.anchor_kind,
+            anchor_payload: created.anchor_payload,
+            content_revision: created.content_revision,
             cfi_start: created.cfi_start,
             cfi_end: created.cfi_end,
             cfi_range: created.cfi_range,
@@ -485,6 +589,9 @@ mod tests {
         input.content = "text".into();
         let update = UpdateNoteInput {
             id: "nope".into(),
+            anchor_kind: input.anchor_kind,
+            anchor_payload: input.anchor_payload,
+            content_revision: input.content_revision,
             cfi_start: input.cfi_start,
             cfi_end: input.cfi_end,
             cfi_range: input.cfi_range,
@@ -537,6 +644,9 @@ mod tests {
         let created = create_note(&db, valid_input()).unwrap();
         let update = UpdateNoteInput {
             id: created.id.clone(),
+            anchor_kind: created.anchor_kind.clone(),
+            anchor_payload: created.anchor_payload.clone(),
+            content_revision: created.content_revision.clone(),
             cfi_start: created.cfi_start.clone(),
             cfi_end: created.cfi_end.clone(),
             cfi_range: created.cfi_range.clone(),
@@ -555,6 +665,9 @@ mod tests {
         let created = create_note(&db, valid_input()).unwrap();
         let update = UpdateNoteInput {
             id: created.id,
+            anchor_kind: created.anchor_kind,
+            anchor_payload: created.anchor_payload,
+            content_revision: created.content_revision,
             cfi_start: created.cfi_start,
             cfi_end: created.cfi_end,
             cfi_range: created.cfi_range,
@@ -570,5 +683,64 @@ mod tests {
         assert!(err.starts_with("BOOK_NOT_FOUND:"));
         let err = update_note(&db, update).unwrap_err();
         assert!(err.starts_with("NOTE_NOT_FOUND:"));
+    }
+
+    #[test]
+    fn txt_range_note_persists_without_fake_cfi_and_rejects_invalid_bounds() {
+        let db = test_db();
+        let payload =
+            r#"{"char_start":12,"char_end":24,"byte_start":36,"byte_end":72,"segment_index":0}"#;
+        let created = create_note(
+            &db,
+            CreateNoteInput {
+                book_id: "b".into(),
+                anchor_kind: "txt_range".into(),
+                anchor_payload: Some(payload.into()),
+                content_revision: Some("sha256:abc:enc:utf-8".into()),
+                cfi_start: None,
+                cfi_end: None,
+                cfi_range: None,
+                selected_text: "选中一段纯文本".into(),
+                content: "TXT 批注".into(),
+                color: "#FEF08A".into(),
+            },
+        )
+        .expect("create txt_range note");
+
+        assert_eq!(created.anchor_kind, "txt_range");
+        assert_eq!(created.cfi_start, None);
+        assert_eq!(created.cfi_end, None);
+        assert_eq!(created.anchor_payload.as_deref(), Some(payload));
+        assert_eq!(
+            created.content_revision.as_deref(),
+            Some("sha256:abc:enc:utf-8")
+        );
+
+        let listed = list_notes(&db, "b").expect("list txt_range notes");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].anchor_kind, "txt_range");
+        assert_eq!(listed[0].cfi_start, None);
+
+        // Inverted char range rejected
+        let bad = create_note(
+            &db,
+            CreateNoteInput {
+                book_id: "b".into(),
+                anchor_kind: "txt_range".into(),
+                anchor_payload: Some(
+                    r#"{"char_start":24,"char_end":12,"byte_start":36,"byte_end":72,"segment_index":0}"#
+                        .into(),
+                ),
+                content_revision: None,
+                cfi_start: None,
+                cfi_end: None,
+                cfi_range: None,
+                selected_text: "x".into(),
+                content: "".into(),
+                color: "#fef08a".into(),
+            },
+        )
+        .expect_err("inverted txt_range rejected");
+        assert!(bad.starts_with("VALIDATION_ERROR:"));
     }
 }

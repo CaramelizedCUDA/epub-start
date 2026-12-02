@@ -1,20 +1,36 @@
-//! Controlled EPUB resource responses for the renderer.
+//! Controlled resource responses (EPUB, TXT streaming Range) for the renderer.
 
-use tauri::http::{header, Response, StatusCode};
+use tauri::http::{header, Method, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime, UriSchemeContext};
 
 use crate::commands::AppState;
 use crate::db::repository;
 
+const RESOURCE_CSP: &str = "script-src 'none'; object-src 'none'; base-uri 'none'";
+const EXPOSED_HEADERS: &str = "Content-Range, Content-Length, Accept-Ranges";
+
 pub fn epub_protocol<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
+    let cors_origin = allowed_cors_origin(&request);
+
+    if request.method() == Method::OPTIONS {
+        return match cors_origin.as_deref() {
+            Some(origin) => preflight_response(origin),
+            None => protocol_response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                b"CORS origin not allowed".to_vec(),
+                None,
+            ),
+        };
+    }
+
     let raw_path = request.uri().path().trim_start_matches('/');
     let path = match decode_uri_path(raw_path) {
         Ok(path) => path,
         Err(message) => {
-            let cors_origin = allowed_cors_origin(&request);
             return protocol_response(
                 StatusCode::BAD_REQUEST,
                 "text/plain; charset=utf-8",
@@ -23,26 +39,101 @@ pub fn epub_protocol<R: Runtime>(
             );
         }
     };
-    let result = serve_entry(ctx.app_handle(), &path);
-    let cors_origin = allowed_cors_origin(&request);
 
-    match result {
-        Ok((body, mime)) => {
-            let range = request
-                .headers()
-                .get(header::RANGE)
-                .and_then(|value| value.to_str().ok());
-            match range {
-                Some(raw) => serve_range(body, &mime, raw, cors_origin.as_deref()),
-                None => protocol_response(StatusCode::OK, &mime, body, cors_origin.as_deref()),
-            }
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let is_head = request.method() == Method::HEAD;
+
+    match serve_entry(ctx.app_handle(), &path, is_head, range_header.as_deref()) {
+        Ok(ServedEntry::Head { total_len, mime }) => {
+            head_response(total_len, &mime, cors_origin.as_deref())
         }
+        Ok(ServedEntry::StreamSlice {
+            body,
+            start,
+            end,
+            total_len,
+            mime,
+        }) => partial_content_response(body, &mime, start, end, total_len, cors_origin.as_deref()),
+        Ok(ServedEntry::RangeNotSatisfiable { total_len }) => {
+            range_not_satisfiable(total_len, cors_origin.as_deref())
+        }
+        Ok(ServedEntry::Full { body, mime }) => match range_header.as_deref() {
+            Some(raw) => serve_range(body, &mime, raw, cors_origin.as_deref()),
+            None => protocol_response(StatusCode::OK, &mime, body, cors_origin.as_deref()),
+        },
         Err((status, message)) => protocol_response(
             status,
             "text/plain; charset=utf-8",
             message.into_bytes(),
             cors_origin.as_deref(),
         ),
+    }
+}
+
+enum ServedEntry {
+    Head {
+        total_len: u64,
+        mime: String,
+    },
+    StreamSlice {
+        body: Vec<u8>,
+        start: u64,
+        end: u64,
+        total_len: u64,
+        mime: String,
+    },
+    RangeNotSatisfiable {
+        total_len: u64,
+    },
+    Full {
+        body: Vec<u8>,
+        mime: String,
+    },
+}
+
+enum ParsedByteRange {
+    Range(u64, u64),
+    Unsatisfiable,
+    IgnoreHeader,
+}
+
+fn parse_byte_range(raw: &str, length: u64) -> ParsedByteRange {
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return ParsedByteRange::IgnoreHeader;
+    };
+    if spec.contains(',') || spec.is_empty() {
+        return ParsedByteRange::IgnoreHeader;
+    }
+
+    let (start_s, end_s) = spec.split_once('-').unwrap_or((spec, ""));
+    let parse_start = start_s.trim().parse::<u64>().ok();
+    let parse_end = end_s.trim().parse::<u64>().ok();
+
+    let (start, end) = match (parse_start, parse_end) {
+        (Some(start), Some(end)) => (start, end.min(length.saturating_sub(1))),
+        (Some(start), None) => {
+            if length == 0 || start >= length {
+                return ParsedByteRange::Unsatisfiable;
+            }
+            (start, length - 1)
+        }
+        (None, Some(suffix)) => {
+            if suffix == 0 || length == 0 {
+                return ParsedByteRange::Unsatisfiable;
+            }
+            (length.saturating_sub(suffix), length - 1)
+        }
+        (None, None) => return ParsedByteRange::IgnoreHeader,
+    };
+
+    if start > end || start >= length {
+        ParsedByteRange::Unsatisfiable
+    } else {
+        ParsedByteRange::Range(start, end)
     }
 }
 
@@ -58,50 +149,29 @@ fn serve_range(
     cors_origin: Option<&str>,
 ) -> Response<Vec<u8>> {
     let length = body.len() as u64;
-    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
-        return protocol_response(StatusCode::OK, mime, body, cors_origin);
-    };
-    if spec.contains(',') || spec.is_empty() {
-        return protocol_response(StatusCode::OK, mime, body, cors_origin);
-    }
-
-    let (start_s, end_s) = spec.split_once('-').unwrap_or((spec, ""));
-    let parse_start = start_s.trim().parse::<u64>().ok();
-    let parse_end = end_s.trim().parse::<u64>().ok();
-
-    let (start, end) = match (parse_start, parse_end) {
-        // bytes=start-end
-        (Some(start), Some(end)) => (start, end.min(length.saturating_sub(1))),
-        // bytes=start-
-        (Some(start), None) => {
-            if length == 0 || start >= length {
-                return range_not_satisfiable(length, cors_origin);
-            }
-            (start, length - 1)
+    match parse_byte_range(raw, length) {
+        ParsedByteRange::IgnoreHeader => protocol_response(StatusCode::OK, mime, body, cors_origin),
+        ParsedByteRange::Unsatisfiable => range_not_satisfiable(length, cors_origin),
+        ParsedByteRange::Range(start, end) => {
+            let slice = body[start as usize..=end as usize].to_vec();
+            partial_content_response(slice, mime, start, end, length, cors_origin)
         }
-        // bytes=-suffix (last N bytes)
-        (None, Some(suffix)) => {
-            if suffix == 0 {
-                return range_not_satisfiable(length, cors_origin);
-            }
-            let start = length.saturating_sub(suffix);
-            if length == 0 {
-                return range_not_satisfiable(length, cors_origin);
-            }
-            (start, length - 1)
-        }
-        // bytes=- (invalid)
-        (None, None) => return protocol_response(StatusCode::OK, mime, body, cors_origin),
-    };
-
-    if start > end || start >= length {
-        return range_not_satisfiable(length, cors_origin);
     }
+}
 
-    let slice = body[start as usize..=end as usize].to_vec();
+fn partial_content_response(
+    slice: Vec<u8>,
+    mime: &str,
+    start: u64,
+    end: u64,
+    length: u64,
+    cors_origin: Option<&str>,
+) -> Response<Vec<u8>> {
     let mut builder = Response::builder()
         .status(StatusCode::PARTIAL_CONTENT)
         .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, slice.len().to_string())
+        .header(header::CONTENT_SECURITY_POLICY, RESOURCE_CSP)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCEPT_RANGES, "bytes")
@@ -110,10 +180,44 @@ fn serve_range(
             format!("bytes {start}-{end}/{length}"),
         );
     if let Some(origin) = cors_origin {
-        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        builder = builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_HEADERS);
     }
     builder
         .body(slice)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn head_response(total_len: u64, mime: &str, cors_origin: Option<&str>) -> Response<Vec<u8>> {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, total_len.to_string())
+        .header(header::CONTENT_SECURITY_POLICY, RESOURCE_CSP)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCEPT_RANGES, "bytes");
+    if let Some(origin) = cors_origin {
+        builder = builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_HEADERS);
+    }
+    builder
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn preflight_response(origin: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_HEADERS)
+        .header(header::ACCESS_CONTROL_MAX_AGE, "600")
+        .header(header::CONTENT_SECURITY_POLICY, RESOURCE_CSP)
+        .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
@@ -121,12 +225,15 @@ fn range_not_satisfiable(length: u64, cors_origin: Option<&str>) -> Response<Vec
     let mut builder = Response::builder()
         .status(StatusCode::RANGE_NOT_SATISFIABLE)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, RESOURCE_CSP)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_RANGE, format!("bytes */{length}"));
     if let Some(origin) = cors_origin {
-        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        builder = builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_HEADERS);
     }
     builder
         .body(Vec::new())
@@ -174,10 +281,12 @@ fn decode_hex_digit(value: u8) -> Result<u8, String> {
 fn serve_entry(
     app: &AppHandle<impl Runtime>,
     path: &str,
-) -> Result<(Vec<u8>, String), (StatusCode, String)> {
+    is_head: bool,
+    range_header: Option<&str>,
+) -> Result<ServedEntry, (StatusCode, String)> {
     let segments = path.splitn(3, '/').collect::<Vec<_>>();
     if segments.len() != 3 || segments[0] != "book" || segments[1].is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "invalid EPUB resource URI".into()));
+        return Err((StatusCode::BAD_REQUEST, "invalid book resource URI".into()));
     }
 
     let book_id = segments[1];
@@ -212,13 +321,72 @@ fn serve_entry(
         .source_manager
         .acquire(app, &book.id, &book.source_locator)
         .map_err(|error| map_source_error(&error))?;
+
+    // Formats supporting true O(chunk) streaming Range (e.g. TXT) serve HEAD and
+    // Range without allocating the full file in Rust memory.
+    let meta_reader = lease
+        .open_reader()
+        .map_err(|error| map_source_error(&error))?;
+    if let Some(meta) = crate::services::read_book_resource_meta(&book, meta_reader, &entry_path)
+        .map_err(map_resource_error)?
+    {
+        if is_head {
+            return Ok(ServedEntry::Head {
+                total_len: meta.total_len,
+                mime: meta.mime,
+            });
+        }
+        if meta.supports_range {
+            if let Some(raw_range) = range_header {
+                match parse_byte_range(raw_range, meta.total_len) {
+                    ParsedByteRange::Unsatisfiable => {
+                        return Ok(ServedEntry::RangeNotSatisfiable {
+                            total_len: meta.total_len,
+                        });
+                    }
+                    ParsedByteRange::Range(start, end) => {
+                        let range_reader = lease
+                            .open_reader()
+                            .map_err(|error| map_source_error(&error))?;
+                        if let Some(slice) = crate::services::read_book_resource_range(
+                            &book,
+                            range_reader,
+                            &entry_path,
+                            start,
+                            Some(end),
+                        )
+                        .map_err(map_resource_error)?
+                        {
+                            return Ok(ServedEntry::StreamSlice {
+                                body: slice.body,
+                                start: slice.start,
+                                end: slice.end,
+                                total_len: slice.total_len,
+                                mime: slice.mime,
+                            });
+                        }
+                    }
+                    ParsedByteRange::IgnoreHeader => {}
+                }
+            }
+        }
+    }
+
     let reader = lease
         .open_reader()
         .map_err(|error| map_source_error(&error))?;
-
-    crate::services::read_book_resource(&book, reader, &entry_path)
-        .map(|resource| (resource.body, resource.mime))
-        .map_err(map_resource_error)
+    let resource = crate::services::read_book_resource(&book, reader, &entry_path)
+        .map_err(map_resource_error)?;
+    if is_head {
+        return Ok(ServedEntry::Head {
+            total_len: resource.body.len() as u64,
+            mime: resource.mime,
+        });
+    }
+    Ok(ServedEntry::Full {
+        body: resource.body,
+        mime: resource.mime,
+    })
 }
 
 fn map_resource_error(error: String) -> (StatusCode, String) {
@@ -287,11 +455,15 @@ fn protocol_response(
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, body.len().to_string())
+        .header(header::CONTENT_SECURITY_POLICY, RESOURCE_CSP)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCEPT_RANGES, "bytes");
     if let Some(origin) = cors_origin {
-        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        builder = builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_HEADERS);
     }
     builder
         .body(body)
@@ -497,5 +669,51 @@ mod tests {
     fn empty_body_range_is_416() {
         let response = serve_range(Vec::new(), "text/plain", "bytes=0-", None);
         assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[test]
+    fn protocol_and_range_responses_include_strict_csp_and_exposed_cors_headers() {
+        let full = protocol_response(
+            StatusCode::OK,
+            "application/octet-stream",
+            b"hello".to_vec(),
+            Some("http://tauri.localhost"),
+        );
+        assert_eq!(
+            full.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(RESOURCE_CSP)
+        );
+        assert_eq!(
+            full.headers()
+                .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .and_then(|v| v.to_str().ok()),
+            Some(EXPOSED_HEADERS)
+        );
+
+        let partial = serve_range(
+            b"0123456789".to_vec(),
+            "application/octet-stream",
+            "bytes=0-3",
+            Some("http://tauri.localhost"),
+        );
+        assert_eq!(
+            partial
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(RESOURCE_CSP)
+        );
+
+        let preflight = preflight_response("http://tauri.localhost");
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+                .and_then(|v| v.to_str().ok()),
+            Some("Range")
+        );
     }
 }

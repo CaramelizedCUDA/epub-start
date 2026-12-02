@@ -1275,7 +1275,7 @@ mod tests {
         let conn = connection_with_book();
         finish_activity(&conn, "book", timestamp_for_date("2024-01-01", 12), 60_000);
         conn.execute(
-            "INSERT INTO reading_progress VALUES ('book','epubcfi(/6/2)',0.4,1234)",
+            "INSERT INTO reading_progress (book_id,location_cfi,progression,updated_at) VALUES ('book','epubcfi(/6/2)',0.4,1234)",
             [],
         )
         .unwrap();
@@ -1479,13 +1479,13 @@ mod tests {
         .unwrap();
         finish_activity(&conn, "book", timestamp_for_date("2024-01-01", 12), 60_000);
         conn.execute(
-            "INSERT INTO reading_progress VALUES ('book','epubcfi(/6/2)',0.4,1000)",
+            "INSERT INTO reading_progress (book_id,location_cfi,progression,updated_at) VALUES ('book','epubcfi(/6/2)',0.4,1000)",
             [],
         )
         .unwrap();
         finish_activity(&conn, "book4", timestamp_for_date("2023-12-01", 12), 60_000);
         conn.execute(
-            "INSERT INTO reading_progress VALUES ('book4','epubcfi(/6/2)',0.4,1000)",
+            "INSERT INTO reading_progress (book_id,location_cfi,progression,updated_at) VALUES ('book4','epubcfi(/6/2)',0.4,1000)",
             [],
         )
         .unwrap();

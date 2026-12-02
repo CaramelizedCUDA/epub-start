@@ -12,6 +12,40 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("epub_saf").build()
 }
 
+pub async fn select_import_sources<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Vec<SelectedSource>, String> {
+    let files = app
+        .dialog()
+        .file()
+        .add_filter("Supported Books (EPUB, TXT)", &["epub", "txt"])
+        .add_filter("EPUB Books", &["epub"])
+        .add_filter("Text Books", &["txt"])
+        .blocking_pick_files();
+
+    match files {
+        Some(paths) => {
+            let mut out = Vec::with_capacity(paths.len());
+            for path in paths {
+                let locator = path
+                    .as_path()
+                    .ok_or_else(|| "BOOK_SOURCE_UNAVAILABLE: invalid file path".to_string())?
+                    .to_str()
+                    .ok_or_else(|| {
+                        "BOOK_SOURCE_UNAVAILABLE: path contains invalid UTF-8".to_string()
+                    })?
+                    .to_string();
+                out.push(SelectedSource {
+                    source_locator: locator,
+                    source_kind: SourceKind::DesktopPath,
+                });
+            }
+            Ok(out)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
 pub async fn select_epub_sources<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<Vec<SelectedSource>, String> {
@@ -39,7 +73,25 @@ pub async fn select_epub_sources<R: Runtime>(
     }
 }
 
-pub fn validate_epub_source<R: Runtime>(
+pub fn acquire_instance_lock(app_data_dir: &Path) -> Result<Option<fs::File>, String> {
+    let lock_path = app_data_dir.join(".instance.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|_| "INTERNAL_ERROR: failed to open single-instance lock file".to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("INTERNAL_ERROR: EpubStart is already running for this data directory".to_string())
+        }
+        Err(_) => Err("INTERNAL_ERROR: failed to acquire single-instance lock".to_string()),
+    }
+}
+
+pub fn validate_source_file<R: Runtime>(
     _app: &AppHandle<R>,
     path: &str,
 ) -> Result<FileMetadata, String> {
@@ -55,11 +107,6 @@ pub fn validate_epub_source<R: Runtime>(
     fs::File::open(source)
         .map_err(|_| "BOOK_SOURCE_UNAVAILABLE: source cannot be opened".to_string())?;
 
-    match source.extension().and_then(|extension| extension.to_str()) {
-        Some(extension) if extension.eq_ignore_ascii_case("epub") => {}
-        _ => return Err("VALIDATION_ERROR: source is not an EPUB file".to_string()),
-    }
-
     let metadata = fs::metadata(source)
         .map_err(|_| "BOOK_SOURCE_UNAVAILABLE: source metadata is unavailable".to_string())?;
     let file_size_bytes = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
@@ -74,6 +121,20 @@ pub fn validate_epub_source<R: Runtime>(
         file_size_bytes,
         last_modified_ts,
     })
+}
+
+pub fn validate_epub_source<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+) -> Result<FileMetadata, String> {
+    let metadata = validate_source_file(app, path)?;
+    match Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some(extension) if extension.eq_ignore_ascii_case("epub") => Ok(metadata),
+        _ => Err("VALIDATION_ERROR: source is not an EPUB file".to_string()),
+    }
 }
 
 pub fn validate_selected_source(source: &SelectedSource) -> Result<(), String> {
@@ -153,5 +214,24 @@ mod tests {
         };
         let error = validate_selected_source(&source).unwrap_err();
         assert!(error.starts_with("VALIDATION_ERROR:"));
+    }
+
+    #[test]
+    fn single_instance_lock_blocks_second_process_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!("epubstart-lock-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create lock test dir");
+
+        let guard = acquire_instance_lock(&dir).expect("first lock succeeds");
+        assert!(guard.is_some());
+
+        let second = acquire_instance_lock(&dir);
+        let err = second.expect_err("second lock must fail while first is held");
+        assert!(err.contains("already running"), "unexpected error: {err}");
+
+        drop(guard);
+
+        let third = acquire_instance_lock(&dir).expect("lock succeeds after release");
+        drop(third);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

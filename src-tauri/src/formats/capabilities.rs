@@ -10,6 +10,8 @@ pub struct FormatMetadata {
     pub cover_cache_path: Option<String>,
 }
 
+pub const MAX_STREAM_RANGE_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceContent {
     pub body: Vec<u8>,
@@ -17,9 +19,28 @@ pub struct ResourceContent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceMeta {
+    pub total_len: u64,
+    pub mime: String,
+    pub supports_range: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceSlice {
+    pub body: Vec<u8>,
+    pub start: u64,
+    pub end: u64,
+    pub total_len: u64,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchDocument {
-    pub spine_index: i64,
-    pub href: String,
+    pub locator_kind: String,
+    pub locator_key: String,
+    pub locator_payload: String,
+    pub spine_index: Option<i64>,
+    pub href: Option<String>,
     pub title: String,
     pub body: String,
     pub cfi: Option<String>,
@@ -48,6 +69,25 @@ pub trait ResourceProvider {
         reader: Box<dyn ReadSeek>,
         entry_path: &str,
     ) -> Result<ResourceContent, String>;
+
+    fn read_resource_meta(
+        &self,
+        _reader: Box<dyn ReadSeek>,
+        _entry_path: &str,
+    ) -> Result<Option<ResourceMeta>, String> {
+        Ok(None)
+    }
+
+    fn read_resource_range(
+        &self,
+        _reader: Box<dyn ReadSeek>,
+        _entry_path: &str,
+        _start: u64,
+        _end_inclusive: Option<u64>,
+        _max_chunk_bytes: u64,
+    ) -> Result<Option<ResourceSlice>, String> {
+        Ok(None)
+    }
 }
 
 pub trait SearchContentProvider {
