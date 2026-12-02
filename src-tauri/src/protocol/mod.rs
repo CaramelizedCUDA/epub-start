@@ -40,11 +40,18 @@ pub fn epub_protocol<R: Runtime>(
         }
     };
 
-    let range_header = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    // Byte ranges arrive either as a standard Range header or as a `range=start-end`
+    // query parameter. The query form exists because Android WebView re-applies the
+    // request's Range header to whatever stream shouldInterceptRequest returns (it
+    // expects the full resource body), which double-slices an already-ranged 206
+    // response. Omitting the header keeps the WebView out of the slicing path.
+    let range_header = range_query_param(request.uri().query()).or_else(|| {
+        request
+            .headers()
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    });
     let is_head = request.method() == Method::HEAD;
 
     match serve_entry(ctx.app_handle(), &path, is_head, range_header.as_deref()) {
@@ -99,6 +106,19 @@ enum ParsedByteRange {
     Range(u64, u64),
     Unsatisfiable,
     IgnoreHeader,
+}
+
+fn range_query_param(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("range=") {
+            let value = value.trim();
+            if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                return Some(format!("bytes={value}"));
+            }
+        }
+    }
+    None
 }
 
 fn parse_byte_range(raw: &str, length: u64) -> ParsedByteRange {

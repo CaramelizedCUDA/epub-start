@@ -162,6 +162,15 @@ pub fn release_source_permission<R: Runtime>(
     Ok(())
 }
 
+/// Desktop source locators are real file paths; fallback_title already derives
+/// titles from them, so no separate display-name channel is needed.
+pub fn source_display_name<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    _source_locator: &str,
+) -> Option<String> {
+    None
+}
+
 pub fn epub_root_url(book_id: &str) -> String {
     if cfg!(target_os = "windows") {
         format!("http://epub.localhost/book/{book_id}/")

@@ -101,12 +101,31 @@ pub(crate) struct InspectedStream {
 ///    Non-EPUB ZIP/CBZ returns FORMAT_NOT_SUPPORTED (no BookFormat::Zip).
 /// 2. PDF / RAR magic -> FORMAT_NOT_SUPPORTED (P3.3 / P3.4 not yet unlocked).
 /// 3. Otherwise stream-validate as TXT (BOM-first + full-stream strict UTF-8 with EOF flush + SHA-256).
+#[cfg(test)]
 pub(crate) fn inspect_stream_content(
-    mut reader: Box<dyn ReadSeek>,
+    reader: Box<dyn ReadSeek>,
     source_locator: &str,
     file_size_bytes: i64,
 ) -> InspectedStream {
-    let fallback = fallback_title(source_locator);
+    inspect_stream_content_with_name(reader, source_locator, file_size_bytes, None)
+}
+
+pub(crate) fn inspect_stream_content_with_name(
+    mut reader: Box<dyn ReadSeek>,
+    source_locator: &str,
+    file_size_bytes: i64,
+    display_name: Option<&str>,
+) -> InspectedStream {
+    let fallback = display_name
+        .map(|name| {
+            std::path::Path::new(name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(name)
+                .to_string()
+        })
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| fallback_title(source_locator));
     let mut head = [0u8; 16];
     let head_len = reader.read(&mut head).unwrap_or(0);
     let head = &head[..head_len];
@@ -285,10 +304,12 @@ pub fn inspect_import_sources<R: Runtime>(
         let inspected = match source_manager.acquire(app, &probe_id, &source.source_locator) {
             Ok((lease, fingerprint)) => {
                 let outcome = match lease.open_reader() {
-                    Ok(reader) => inspect_stream_content(
+                    Ok(reader) => inspect_stream_content_with_name(
                         reader,
                         &source.source_locator,
                         fingerprint.file_size_bytes,
+                        crate::platform::source_display_name(app, &source.source_locator)
+                            .as_deref(),
                     ),
                     Err(error) => InspectedStream {
                         detected_format: None,

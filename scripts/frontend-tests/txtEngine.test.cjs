@@ -101,7 +101,7 @@ test('newline byte boundary finder respects UTF-8, UTF-16LE, UTF-16BE, and MBCS 
   assert.equal(txtEngine.findLastNewlineByteBoundary(utf16be, 'utf-16be'), 4);
 });
 
-test('TxtStreamBook streams via Range headers only, builds multi-segment index, and searches', async () => {
+test('TxtStreamBook streams via range query params only, builds multi-segment index, and searches', async () => {
   const blocks = [];
   for (let i = 1; i <= 12; i += 1) {
     blocks.push(`第${i}章 流式章节\n\n` + `这是第${i}章的正文内容，包含关键线索星海信号。\n`.repeat(120));
@@ -111,10 +111,11 @@ test('TxtStreamBook streams via Range headers only, builds multi-segment index, 
 
   const originalFetch = global.fetch;
   global.fetch = async (url, init = {}) => {
-    const range = init.headers && (init.headers.Range || init.headers.range);
-    assert.ok(range && range.startsWith('bytes='), `expected Range header, got ${range} for ${url}`);
-    rangeCalls.push(range);
-    const [s, e] = range.slice(6).split('-').map(Number);
+    const rangeMatch = /[?&]range=(\d+)-(\d+)/.exec(String(url));
+    assert.ok(rangeMatch, `expected range query param in ${url}`);
+    assert.ok(!init.headers || !(init.headers.Range || init.headers.range), 'must not use a Range header (Android WebView double-slices it)');
+    rangeCalls.push(`bytes=${rangeMatch[1]}-${rangeMatch[2]}`);
+    const [s, e] = [Number(rangeMatch[1]), Number(rangeMatch[2])];
     const end = Math.min(fullBytes.length - 1, e);
     const slice = fullBytes.subarray(s, end + 1);
     return {

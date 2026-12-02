@@ -30,6 +30,7 @@ struct PickResponse {
 struct InspectResponse {
     file_size_bytes: i64,
     last_modified_ts: i64,
+    display_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +127,19 @@ pub fn validate_epub_source<R: Runtime>(
         file_size_bytes: response.file_size_bytes.max(0),
         last_modified_ts: response.last_modified_ts.max(0),
     })
+}
+
+/// Best-effort DISPLAY_NAME lookup for a content URI; used for TXT import titles
+/// where no in-file metadata exists. Returns None when the provider omits it.
+pub fn source_display_name<R: Runtime>(app: &AppHandle<R>, source_locator: &str) -> Option<String> {
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin::<InspectResponse>("inspectUri", UriPayload { source_locator })
+        .ok()?;
+    response
+        .display_name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 pub fn validate_selected_source(source: &SelectedSource) -> Result<(), String> {

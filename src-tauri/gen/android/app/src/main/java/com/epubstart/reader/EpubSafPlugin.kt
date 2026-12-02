@@ -103,6 +103,7 @@ class EpubSafPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             var size = 0L
             var lastModified = 0L
+            var displayName: String? = null
             activity.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (!cursor.moveToFirst()) {
                     invoke.reject("Document provider returned no metadata")
@@ -111,6 +112,10 @@ class EpubSafPlugin(private val activity: Activity) : Plugin(activity) {
                 val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
                 if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
                     size = cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                }
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    displayName = cursor.getString(nameIndex)
                 }
                 val modifiedIndex =
                     cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
@@ -131,6 +136,7 @@ class EpubSafPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().apply {
                 put("fileSizeBytes", size)
                 put("lastModifiedTs", lastModified)
+                put("displayName", displayName)
             })
             Log.d("EpubSafPlugin", "[EPUB-IMPORT] inspectUri: ok size=" + size)
         } catch (error: Exception) {

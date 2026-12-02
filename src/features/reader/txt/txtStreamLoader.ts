@@ -43,9 +43,11 @@ export class TxtStreamBook {
   }
 
   async fetchRange(start: number, endInclusive: number, signal?: AbortSignal): Promise<{ bytes: Uint8Array; totalBytes: number }> {
-    const response = await fetch(this.sourceUrl, {
+    // Byte range travels as a query parameter, not a Range header: Android WebView
+    // re-applies the request Range header to intercepted protocol responses (double
+    // slicing), while the query form reaches the Rust handler untouched everywhere.
+    const response = await fetch(`${this.sourceUrl}?range=${start}-${endInclusive}`, {
       method: 'GET',
-      headers: { Range: `bytes=${start}-${endInclusive}` },
       signal,
     });
     if (!response.ok && response.status !== 206) {
