@@ -50,6 +50,17 @@ const SETTINGS_SAVE_DEBOUNCE_MS = 300;
 const PROGRESS_SAVE_THROTTLE_MS = 2500;
 const COLUMN_GAP_PX = 40;
 
+// Chromium internally quantizes multicol geometry to 1/64 px but never rounds it up to
+// integer CSS pixels: the rendered column pitch is exactly (fractional content width + gap) / n.
+// clientWidth is integer-rounded, so a step of (clientWidth + gap) misses the true pitch by
+// up to ±0.5 px per page — the cumulative pagination drift. Measure fractionally instead.
+function measureArticleContentWidth(art: HTMLElement): number {
+  const rectWidth = art.getBoundingClientRect().width;
+  const cs = window.getComputedStyle(art);
+  const px = (v: string) => Number.parseFloat(v) || 0;
+  return rectWidth - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.borderLeftWidth) - px(cs.borderRightWidth);
+}
+
 interface TxtReaderProps {
   bookId: string;
   bookTitle: string;
@@ -174,11 +185,15 @@ export function TxtReader({
     const compute = () => {
       const art = articleRef.current;
       if (!art) return;
-      const width = art.clientWidth;
+      const width = measureArticleContentWidth(art);
       if (width <= 0) return;
       const maxCol = Math.max(200, effectiveSettings.max_column_width_px);
       const columnsPerPage = Math.max(1, Math.ceil((width + COLUMN_GAP_PX) / (maxCol + COLUMN_GAP_PX)));
-      const colWidth = (width + COLUMN_GAP_PX) / columnsPerPage - COLUMN_GAP_PX;
+      // Shave a few layout quanta so 1/64 px rounding inside the browser can never push
+      // (width + gap) / (colWidth + gap) just below columnsPerPage (which would drop a column
+      // and break alignment catastrophically). The stretch algorithm makes the shaved value
+      // layout-neutral: rendered pitch depends only on the measured width and column count.
+      const colWidth = (width + COLUMN_GAP_PX) / columnsPerPage - COLUMN_GAP_PX - 0.05;
       setPageColumnWidthPx((prev) => (prev !== null && Math.abs(prev - colWidth) < 0.5 ? prev : colWidth));
     };
     compute();
@@ -289,7 +304,7 @@ export function TxtReader({
     if (!vp || !art) return;
 
     if (isPaginated) {
-      const pageStep = art.clientWidth + COLUMN_GAP_PX;
+      const pageStep = measureArticleContentWidth(art) + COLUMN_GAP_PX;
       if (pageStep <= 0) return;
       const total = Math.max(1, Math.round((vp.scrollWidth + COLUMN_GAP_PX) / pageStep));
       const page = Math.min(total, Math.max(1, Math.round(vp.scrollLeft / pageStep) + 1));
@@ -460,7 +475,7 @@ export function TxtReader({
 
       if (pendingJumpToLastPageRef.current && isPaginated) {
         pendingJumpToLastPageRef.current = false;
-        const pageStep = art.clientWidth + COLUMN_GAP_PX;
+        const pageStep = measureArticleContentWidth(art) + COLUMN_GAP_PX;
         const total = Math.max(1, Math.round((vp.scrollWidth + COLUMN_GAP_PX) / Math.max(1, pageStep)));
         vp.scrollLeft = Math.max(0, (total - 1) * pageStep);
       } else if (pendingLocalCharRef.current !== null) {
@@ -479,7 +494,7 @@ export function TxtReader({
         }
         if (targetNode) {
           if (isPaginated) {
-            const pageStep = art.clientWidth + COLUMN_GAP_PX;
+            const pageStep = measureArticleContentWidth(art) + COLUMN_GAP_PX;
             const vpRect = vp.getBoundingClientRect();
             const nodeRect = targetNode.getBoundingClientRect();
             const relLeft = nodeRect.left - vpRect.left + vp.scrollLeft;
@@ -510,7 +525,7 @@ export function TxtReader({
     const art = articleRef.current;
     if (!vp || !art || !bookIndex) return;
     if (isPaginated) {
-      const pageStep = art.clientWidth + COLUMN_GAP_PX;
+      const pageStep = measureArticleContentWidth(art) + COLUMN_GAP_PX;
       const total = Math.max(1, Math.round((vp.scrollWidth + COLUMN_GAP_PX) / Math.max(1, pageStep)));
       const page = Math.min(total, Math.max(1, Math.round(vp.scrollLeft / Math.max(1, pageStep)) + 1));
       if (page < total) {
@@ -529,7 +544,7 @@ export function TxtReader({
     const art = articleRef.current;
     if (!vp || !art || !bookIndex) return;
     if (isPaginated) {
-      const pageStep = art.clientWidth + COLUMN_GAP_PX;
+      const pageStep = measureArticleContentWidth(art) + COLUMN_GAP_PX;
       const page = Math.max(1, Math.round(vp.scrollLeft / Math.max(1, pageStep)) + 1);
       if (page > 1) {
         vp.scrollLeft = (page - 2) * pageStep;

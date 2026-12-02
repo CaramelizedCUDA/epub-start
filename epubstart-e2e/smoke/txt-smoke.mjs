@@ -295,6 +295,71 @@ try {
     return `12 MiB loaded+indexed (${loadMs}ms incl. dialog), TOC ok, page ${beforeInd}->${afterInd}, size ${beforeSize}->${restoredSize} persisted`;
   });
 
+  await scenario('TXT-PAGINATION 翻页步长与真实列距对齐（累计漂移）', async () => {
+    await openCard(session.page, 'large-12mb-utf8');
+    await sleep(1200);
+
+    // Zero the text indent so every line starts exactly at a column-left edge
+    await openTools(session.page);
+    await session.page.getByRole('button', { name: '设置' }).first().click();
+    await session.page.locator('summary').filter({ hasText: '更多排版' }).first().click();
+    await sleep(400);
+    const decBtn = session.page.getByRole('button', { name: '首行缩进减小' }).first();
+    await decBtn.waitFor({ state: 'visible', timeout: 6000 });
+    for (let i = 0; i < 4; i += 1) {
+      await decBtn.click();
+      await sleep(220);
+    }
+    await session.page.getByRole('button', { name: '完成' }).first().click();
+    await sleep(1600);
+
+    // Turn forward 15 pages; cumulative drift (if any) becomes measurable.
+    // Track per-press scroll positions so the evidence shows effective pages advanced.
+    const slTrack = [];
+    for (let i = 0; i < 15; i += 1) {
+      await session.page.keyboard.press('ArrowRight');
+      await sleep(260);
+      slTrack.push(await session.page.evaluate(() => document.querySelector('[data-txt-viewport]')?.scrollLeft ?? -1));
+    }
+    await sleep(500);
+
+    const m = await session.page.evaluate(() => {
+      const vp = document.querySelector('[data-txt-viewport]');
+      const art = document.querySelector('[data-txt-article]');
+      if (!vp || !art) return { error: 'reader nodes missing' };
+      const range = document.createRange();
+      range.selectNodeContents(art);
+      const rects = Array.from(range.getClientRects());
+      const xs = [...new Set(rects.map((r) => Math.round(r.x * 100) / 100))].sort((a, b) => a - b);
+      const diffs = [];
+      for (let i = 1; i < xs.length; i += 1) diffs.push(Math.round((xs[i] - xs[i - 1]) * 100) / 100);
+      diffs.sort((a, b) => a - b);
+      const pitch = diffs.length ? diffs[Math.floor(diffs.length / 2)] : null;
+      const sl = vp.scrollLeft;
+      let errPx = null;
+      if (pitch) {
+        const ratio = sl / pitch;
+        const frac = Math.abs(ratio - Math.round(ratio));
+        errPx = Math.round(Math.min(frac, 1 - frac) * pitch * 1000) / 1000;
+      }
+      return {
+        pitch,
+        scrollLeft: sl,
+        errPx,
+        clientWidth: art.clientWidth,
+        rectWidth: Math.round(art.getBoundingClientRect().width * 10000) / 10000,
+        nxs: xs.length,
+      };
+    });
+    if (m.error) throw new Error(m.error);
+    if (!m.pitch) throw new Error(`no column pitch measurable (nxs=${m.nxs})`);
+    if (!(m.errPx < 1)) {
+      throw new Error(`cumulative drift ${m.errPx}px (pitch=${m.pitch}, sl=${m.scrollLeft}, clientW=${m.clientWidth}, rectW=${m.rectWidth}, track=${slTrack.map((v) => Math.round(v)).join(',')})`);
+    }
+    await backToShelf(session.page);
+    return `aligned within ${m.errPx}px (pitch=${m.pitch}, clientW=${m.clientWidth}, rectW=${m.rectWidth}, track=${slTrack.map((v) => Math.round(v)).join(',')})`;
+  });
+
   await scenario('TXT-BIG5 手动编码覆写持久化（auto -> big5）', async () => {
     await importViaDialog(session.page, SAMPLE_BIG5, 'taiwan-novel-big5');
     await openCard(session.page, 'taiwan-novel-big5');
