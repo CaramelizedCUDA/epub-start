@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicegui/tauri-v2-docs/main/tauri.conf.json",
   "productName": "EpubStart",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "identifier": "com.epubstart.reader",
   "build": {
     "frontendDist": "../dist",
