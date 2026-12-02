@@ -13,6 +13,7 @@
 - **2026-11-17 个人自用升级线索（非正式验收记录）**：维护者已于 2026-11-17 将 `c707cca` 自签 arm64 APK 原地升级到个人手机（保留自 2026-08-24 的应用数据），但未留存正式运行态验收记录，且不包含本次 `v0.2.0` 版本号与 2B/3A 改动。
 - **正式签发前仍待执行**：在新 `v0.2.0` Windows `epub-start.exe` 上完成 WebView2 交互冒烟；使用正式 keystore 签名 `v0.2.0` Android arm64 APK 并完成真机安装与阅读冒烟；以及由用户执行 Git 提交、打 `v0.2.0` tag 与公开 Release。**不补勾 E5–E11 历史全矩阵复选框**（Linux、旧 Android 全矩阵、耗电与用户原样本 issue #3 仍诚实保留未测）。
 - **P3.0 多格式架构草案（仍处于冻结区）**：已起草 4 份 **Proposed** 状态 ADR（[ADR 0002](docs/adr/0002-multi-format-model-and-locations.md)、[ADR 0003](docs/adr/0003-import-inspector-and-source-lifecycle.md)、[ADR 0004](docs/adr/0004-resource-streaming-and-security-budgets.md)、[ADR 0005](docs/adr/0005-p3-bundle-budget-and-dependencies.md)）并融入 Probe A/B/C 实测数据（修正了 UnRAR/JS7z 与 `GPL-3.0-only` 冲突、UTF-16LE 误标 `utf-8.txt`、未置位 UTF-8 ZIP 文件名与 COOP/COEP 破坏 `asset://` 封面等问题）。所有 P3 编码、迁移、依赖与 stub **继续冻结**，等待用户逐项评审批准后再进入 P3.1 TXT。
+- [ ] **下阶段修补（2026-12-02 用户在 AVD 实测中发现并确认延期）**：开书失败报错卡片（`无法打开这本书` ErrorNotice，`BookShelf.tsx:236`）内联耦合在书架文档流顶部，书架深处触发时用户看不到报错。拟改为悬浮卡片承载瞬时反馈（自动消失），与卡片上「文件缺失」类常驻徽章分层各司其职；设计时一并决策「书架暂时没有更新」（带重试）是否同样悬浮化、重试按钮在自动消失卡片上的取舍。同步记录的排障瑕疵：`src/lib/tauri.ts` 会把不在已知前缀表的错误（如 `SAF_PERMISSION_DENIED`）吞并替换为通用 `INTERNAL_ERROR`，真实错误被掩盖。不进 v0.2.0（v0.1.0 即存在的既有设计，非回归），避免发布候选重炼。
 
 ### 2026-10-09–10-14 纸与墨 UI 重构与 E2E 门禁（已合入 main）
 
