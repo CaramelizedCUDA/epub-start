@@ -315,6 +315,17 @@ CREATE UNIQUE INDEX idx_reading_presence_one_open
 
 按活动、日期、历史图书身份或全部删除历史时，活动删除级联区段；按日期删除只移除匹配日期的区段，再清理没有区段的空活动。上述删除均不得修改 `books`、`reading_progress` 或 `book_reading_state`。删书只将历史活动 `book_id` 置空，`recorded_book_id` 与展示快照保留。
 
+## V6 Schema（P3.1 多格式位置、固定页设置、TXT 元数据与通用批注/搜索）
+
+V6 是经 [ADR 0002](docs/adr/0002-multi-format-model-and-locations.md) 与 [ADR 0003](docs/adr/0003-import-inspector-and-source-lifecycle.md) 批准的追加迁移，禁止改写 V1–V5。迁移严格遵循 SQLite 外键安全重建规程（事务外关闭 `PRAGMA foreign_keys = OFF`，在单一 `BEGIN IMMEDIATE` 事务内重建 `books` / `notes` / `search_documents` + `search_documents_fts` 并执行 `PRAGMA foreign_key_check` 归零校验，提交/回滚后于事务外无条件恢复 `PRAGMA foreign_keys = ON`）：
+
+- **`reading_progress` 追加列**：`location_kind`（`'epub_cfi' | 'txt_anchor' | 'fixed_page'`）、`location_version`（`>= 1`）、`location_payload`（按类型在 Rust 服务层强校验 JSON）、`content_revision`；旧 EPUB 进度保留 `location_cfi` 并自动回填 `location_kind = 'epub_cfi', location_version = 1`；非 EPUB 保持 `location_cfi = NULL`。
+- **固定页面设置表**：追加 `global_fixed_page_settings`（单行种子行）与 `book_fixed_page_settings`（`ON DELETE CASCADE`），与既有可重排设置表严格分离。
+- **TXT 元数据表**：追加 `txt_book_metadata`（`book_id` `ON DELETE CASCADE`、`encoding_override`、`detected_encoding`、`content_revision`、`updated_at`），避免在 `books` 表为非 TXT 图书留下空列；修改编码覆写同步更新 `content_revision` 并纳入 `search_index_state.fingerprint_json` 触发全文索引失效重建。
+- **`books` 重建**：在 `source_kind` 的 `CHECK` 中合法追加 `'managed_original'`，全部 10 张子表外键关联零级联丢失、`reading_activity_sessions.book_id` 零置空。
+- **`notes` 重建**：保留 `cfi_range` 列，追加 `anchor_kind`（`'epub_cfi' | 'txt_range' | 'pdf_text_range' | 'page_bookmark'`，默认 `'epub_cfi'`）、`anchor_payload`、`content_revision`，放宽非 EPUB 批注 `cfi_start`/`cfi_end` 为 `NULL` 并用表级 `CHECK` 禁止伪造空串 CFI。
+- **`search_documents` 与 `search_documents_fts` 重建**：追加 `locator_kind`（`'epub_spine' | 'txt_segment' | 'pdf_page'`）、`locator_key`、`locator_payload`，以 `UNIQUE(book_id, locator_kind, locator_key)` 取代 EPUB 独占约束；非 EPUB 行允许 `spine_index = NULL, href = NULL`；既有 EPUB 行保留原 `id` 与 FTS5 trigram / 短词 `LIKE` 命中完全一致。
+
 ## 来源失效与重新定位
 
 打开前，Rust 比对当前来源的可读性及可获取的大小、修改时间。来源失效或 Android 持久授权缺失时，在事务中把 `books.status` 设为 `missing`、更新 `status_detail` 和 `updated_at`，随后返回 IPC 定义的不可用错误。

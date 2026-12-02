@@ -237,6 +237,32 @@ P4 外部网盘解锁前，不增加登录、列目录、下载、刷新令牌�
 
 推荐理由由后续前端根据结构化 `reason` 本地化组织。正文、精彩文段、`search_documents` 和搜索索引不参与 B4 推荐；未来正文推荐必须在 Reader 完成后单独评审并显式扩展枚举/Command，不预留空字段、通用 JSON 或永不返回的理由分支。
 
+## P3.1 多格式统一导入、通用位置与 TXT 编码 Commands
+
+本节是经 [ADR 0002](docs/adr/0002-multi-format-model-and-locations.md)–[ADR 0005](docs/adr/0005-p3-bundle-budget-and-dependencies.md) 批准并实现的 P3.1 契约，在完整保留全部既有 49 个 Phase 1 / B2 / B4 Command 的前提下新增 5 个 Command（当前生产总数为 54）：
+
+### 新增与扩展共享模型
+
+- `SourceKind` 扩展为 `'desktop_path' | 'android_content_uri' | 'managed_original'`。
+- `ReadingModel`：`'reflowable' | 'fixed_page'`；`FormatCapabilities`：`reading_model`、`toc`、`search`、`notes`、`encoding_override`、`image_export`（附加在 `OpenBookResult.capabilities` 中）。
+- `TxtBookEncodingState`：`book_id`、`encoding_override`（`auto | utf-8 | gb18030 | big5 | shift_jis | utf-16le | utf-16be`）、`detected_encoding`、`effective_encoding`、`content_revision`、`updated_at`（TXT 打开时随 `OpenBookResult.txt_encoding` 返回，EPUB 为 `null`）。
+- `ReadingProgress` 向后兼容扩展可空列：`location_kind`、`location_version`、`location_payload`、`content_revision`；TXT 位置保持 `location_cfi = null`。
+- `Note` / `CreateNoteInput` / `UpdateNoteInput` 扩展 `anchor_kind`（默认 `'epub_cfi'`）、`anchor_payload`、`content_revision`，`cfi_start`/`cfi_end` 对 `txt_range` 为 `null`。
+- `SearchResult` 扩展 `locator_kind`、`locator_key`、`locator_payload`，`spine_index`/`href` 对 `txt_segment` 为 `null`。
+- 导入检查模型：`ImportCandidate`（不含敏感 `source_locator`）、`ImportInspectionResult`、`ImportCandidateSelection`、`ImportCandidateFailure`、`CommitImportResult`。
+
+### Commands
+
+| Command | Args | 成功返回 | 关键语义 |
+| --- | --- | --- | --- |
+| `select_import_sources` | 无 | `SelectedSource[]` | 桌面弹出支持当前已解锁格式（EPUB / TXT）的多选文件对话框；Android 通过 `EpubSafPlugin.pickImportSources` 选单文档并持久化 SAF 权限。取消返回空数组。 |
+| `inspect_import_sources` | `{ sources: SelectedSource[] }` | `ImportInspectionResult` | 只读调用 `ImportInspector`（内容优先：EPUB 优先于通用 ZIP，未解锁格式返回 `FORMAT_NOT_SUPPORTED:`，TXT 执行单遍流式 SHA-256 + BOM 优先 + 全流严格 UTF-8 含终态 flush）。不落库、不暴露宿主路径。 |
+| `commit_import_candidates` | `{ inspectionId, selections }` | `CommitImportResult` | 按候选独立事务入库（EPUB 复用原导入链，TXT 事务写入 `books` + `txt_book_metadata`），返回逐项 `imported` / `failed` 明细，并尽力释放未选中或失败候选的 Android SAF 权限。 |
+| `save_reading_location` | `{ bookId, locationKind, locationVersion, locationPayload, contentRevision?, progression }` | `ReadingProgress` | 按 `location_kind` 在 Rust 强校验 JSON 载荷（`txt_anchor` v1 必填 `byte_offset`/`char_offset`/`encoding`/`prefix_snippet`/`suffix_snippet`/`snippet_hash` 且 `location_cfi = null`），并推进 `book_reading_state.last_read_at`。 |
+| `set_txt_book_encoding` | `{ bookId, encodingOverride }` | `TxtBookEncodingState` | 仅限 TXT 图书（其他格式返回 `FORMAT_NOT_SUPPORTED:`）；重算 `content_revision = sha256:<hex>:enc:<effective>` 并持久化至 `txt_book_metadata`，同步令旧进度锚点与 `search_index_state` 搜索指纹失效。 |
+
+协议层补充：对流式资源（如 TXT `book/{book_id}/source`）支持 `OPTIONS` CORS 预检、`HEAD` 元数据查询与真正的 O(chunk) `Range` 字节分片（单次上限 4 MiB，暴露 `Content-Range, Content-Length, Accept-Ranges`），所有协议响应统一附加 `Content-Security-Policy: script-src 'none'; object-src 'none'; base-uri 'none'`。
+
 ## B3 受控诊断 Command（非稳定接口）
 
 `get_b3_private_data_report` 只在显式启用 `b3-diagnostics` Cargo feature 的 release-like 诊断构建中注册，用于两台 arm64 真机的私有 data 精确分项取证；普通 release 不注册该 Command，因此它不计入稳定的 49 个生产 Command，也不能由前端产品功能调用。该 Command 无入参，返回 `B3PrivateDataReport`：`schema_version`、`book_count`、`total_bytes`、`database_bytes`、`source_cache_bytes`、`cover_cache_bytes`、`other_bytes`、`search_index_text_bytes` 和 `search_document_count`。`book_count` 只统计当前 SQLite `books` 行数，用来解释样本导入规模，不改变物理字节分类。
