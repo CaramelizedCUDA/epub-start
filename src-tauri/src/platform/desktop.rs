@@ -18,9 +18,13 @@ pub async fn select_import_sources<R: Runtime>(
     let files = app
         .dialog()
         .file()
-        .add_filter("Supported Books (EPUB, TXT)", &["epub", "txt"])
+        .add_filter(
+            "Supported Books (EPUB, TXT, CBZ, ZIP)",
+            &["epub", "txt", "cbz", "zip"],
+        )
         .add_filter("EPUB Books", &["epub"])
         .add_filter("Text Books", &["txt"])
+        .add_filter("Comics (CBZ, ZIP)", &["cbz", "zip"])
         .blocking_pick_files();
 
     match files {
@@ -41,6 +45,27 @@ pub async fn select_import_sources<R: Runtime>(
                 });
             }
             Ok(out)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+pub async fn select_comic_folder<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Vec<SelectedSource>, String> {
+    let folder = app.dialog().file().blocking_pick_folder();
+    match folder {
+        Some(path) => {
+            let locator = path
+                .as_path()
+                .ok_or_else(|| "BOOK_SOURCE_UNAVAILABLE: invalid folder path".to_string())?
+                .to_str()
+                .ok_or_else(|| "BOOK_SOURCE_UNAVAILABLE: path contains invalid UTF-8".to_string())?
+                .to_string();
+            Ok(vec![SelectedSource {
+                source_locator: locator,
+                source_kind: SourceKind::DesktopPath,
+            }])
         }
         None => Ok(Vec::new()),
     }

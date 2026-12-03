@@ -54,7 +54,15 @@ impl FormatCapabilities {
                 encoding_override: true,
                 image_export: false,
             },
-            BookFormat::Pdf | BookFormat::Cbz | BookFormat::Cbr => Self {
+            BookFormat::Cbz => Self {
+                reading_model: ReadingModel::FixedPage,
+                toc: true,
+                search: false,
+                notes: false,
+                encoding_override: false,
+                image_export: false,
+            },
+            BookFormat::Pdf | BookFormat::Cbr => Self {
                 reading_model: ReadingModel::FixedPage,
                 toc: false,
                 search: false,
@@ -602,6 +610,34 @@ pub enum ReadingHistoryScope {
     Date { local_date: String },
     Book { recorded_book_id: String },
     All,
+}
+
+/// 漫画阅读器一次拿到的目录。页面字节不在这里，图片仍走原来的书籍协议。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComicChapterInfo {
+    pub title: String,
+    pub number_label: Option<String>,
+    pub page_start: u32,
+    pub page_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComicPageInfo {
+    pub index: u32,
+    pub key: String,
+    pub chapter_index: u32,
+    pub entry_crc32: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComicOutline {
+    pub content_revision: String,
+    pub reading_direction: String,
+    pub metadata_direction: Option<String>,
+    pub direction_override: Option<String>,
+    pub page_layout: String,
+    pub chapters: Vec<ComicChapterInfo>,
+    pub pages: Vec<ComicPageInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

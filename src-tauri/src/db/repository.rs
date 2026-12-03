@@ -564,6 +564,55 @@ fn serde_rename<T: serde::Serialize>(val: &T) -> String {
         .unwrap_or_default()
 }
 
+pub struct StoredFixedPagePrefs {
+    pub reading_direction: Option<String>,
+    pub page_layout: Option<String>,
+}
+
+pub fn global_fixed_page_prefs(conn: &Connection) -> SqliteResult<(String, String)> {
+    conn.query_row(
+        "SELECT reading_direction, page_layout FROM global_fixed_page_settings WHERE singleton_id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+pub fn book_fixed_page_prefs(
+    conn: &Connection,
+    book_id: &str,
+) -> SqliteResult<Option<StoredFixedPagePrefs>> {
+    conn.query_row(
+        "SELECT reading_direction, page_layout FROM book_fixed_page_settings WHERE book_id = ?1",
+        [book_id],
+        |row| {
+            Ok(StoredFixedPagePrefs {
+                reading_direction: row.get(0)?,
+                page_layout: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn upsert_book_fixed_page_prefs(
+    conn: &Connection,
+    book_id: &str,
+    reading_direction: Option<&str>,
+    page_layout: Option<&str>,
+    updated_at: i64,
+) -> SqliteResult<()> {
+    conn.execute(
+        "INSERT INTO book_fixed_page_settings (book_id, reading_direction, page_layout, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(book_id) DO UPDATE SET
+           reading_direction = excluded.reading_direction,
+           page_layout = excluded.page_layout,
+           updated_at = excluded.updated_at",
+        params![book_id, reading_direction, page_layout, updated_at],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

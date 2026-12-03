@@ -255,10 +255,13 @@ P4 外部网盘解锁前，不增加登录、列目录、下载、刷新令牌�
 
 | Command | Args | 成功返回 | 关键语义 |
 | --- | --- | --- | --- |
-| `select_import_sources` | 无 | `SelectedSource[]` | 桌面弹出支持当前已解锁格式（EPUB / TXT）的多选文件对话框；Android 通过 `EpubSafPlugin.pickImportSources` 选单文档并持久化 SAF 权限。取消返回空数组。 |
-| `inspect_import_sources` | `{ sources: SelectedSource[] }` | `ImportInspectionResult` | 只读调用 `ImportInspector`（内容优先：EPUB 优先于通用 ZIP，未解锁格式返回 `FORMAT_NOT_SUPPORTED:`，TXT 执行单遍流式 SHA-256 + BOM 优先 + 全流严格 UTF-8 含终态 flush）。不落库、不暴露宿主路径。 |
+| `select_import_sources` | 无 | `SelectedSource[]` | 桌面弹出支持当前已解锁格式（EPUB / TXT / CBZ / ZIP）的多选文件对话框；Android 通过 `EpubSafPlugin.pickImportSources` 选单文档并持久化 SAF 权限。取消返回空数组。 |
+| `select_comic_folder` | 无 | `SelectedSource[]` | 桌面选择一个漫画文件夹；Android 通过 `ACTION_OPEN_DOCUMENT_TREE` 选择文件夹并持久化读取权限。取消返回空数组。文件夹按 CBZ 语义导入，不新增 `BookFormat::Zip`。 |
+| `get_comic_outline` | `{ bookId }` | `ComicOutline` | 只对 `cbz` 图书返回章节、页键、内容修订和生效的阅读方向/翻页方式。页图仍由 `epub://` / `http://epub.localhost` 协议按页读取。 |
+| `set_comic_reading_preferences` | `{ bookId, readingDirection, pageLayout }` | `ComicOutline` | `readingDirection` 为 `ltr` / `rtl` / `inherit`，`pageLayout` 为 `single` / `continuous_vertical`。写入已有的 `book_fixed_page_settings`，不改 EPUB/TXT 排版表。 |
+| `inspect_import_sources` | `{ sources: SelectedSource[] }` | `ImportInspectionResult` | 只读调用 `ImportInspector`（内容优先：EPUB 优先于通用 ZIP；纯图片 ZIP/CBZ 记为 `cbz`；其他 ZIP、PDF、CBR 返回 `FORMAT_NOT_SUPPORTED:`；漫画文件夹按 Mihon 本地布局列话；TXT 执行单遍流式 SHA-256 + BOM 优先 + 全流严格 UTF-8 含终态 flush）。不暴露宿主路径。 |
 | `commit_import_candidates` | `{ inspectionId, selections }` | `CommitImportResult` | 按候选独立事务入库（EPUB 复用原导入链，TXT 事务写入 `books` + `txt_book_metadata`），返回逐项 `imported` / `failed` 明细，并尽力释放未选中或失败候选的 Android SAF 权限。 |
-| `save_reading_location` | `{ bookId, locationKind, locationVersion, locationPayload, contentRevision?, progression }` | `ReadingProgress` | 按 `location_kind` 在 Rust 强校验 JSON 载荷（`txt_anchor` v1 必填 `byte_offset`/`char_offset`/`encoding`/`prefix_snippet`/`suffix_snippet`/`snippet_hash` 且 `location_cfi = null`），并推进 `book_reading_state.last_read_at`。 |
+| `save_reading_location` | `{ bookId, locationKind, locationVersion, locationPayload, contentRevision?, progression }` | `ReadingProgress` | 按 `location_kind` 在 Rust 强校验 JSON 载荷。`txt_anchor` v1 必填文本锚点且 `location_cfi = null`。`fixed_page` v1 只接受 CBZ，载荷含 `page_index` 与可选 `page_key` / `entry_crc32`。并推进 `book_reading_state.last_read_at`。 |
 | `set_txt_book_encoding` | `{ bookId, encodingOverride }` | `TxtBookEncodingState` | 仅限 TXT 图书（其他格式返回 `FORMAT_NOT_SUPPORTED:`）；重算 `content_revision = sha256:<hex>:enc:<effective>` 并持久化至 `txt_book_metadata`，同步令旧进度锚点与 `search_index_state` 搜索指纹失效。 |
 
 协议层补充：对流式资源（如 TXT `book/{book_id}/source`）支持 `OPTIONS` CORS 预检、`HEAD` 元数据查询与真正的 O(chunk) `Range` 字节分片（单次上限 4 MiB，暴露 `Content-Range, Content-Length, Accept-Ranges`），所有协议响应统一附加 `Content-Security-Policy: script-src 'none'; object-src 'none'; base-uri 'none'`。

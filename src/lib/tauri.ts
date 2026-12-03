@@ -22,6 +22,7 @@ import type {
   Series,
   Tag,
   TagGroup,
+  ComicOutline,
   TxtBookEncodingState,
   SearchIndexStatus,
   SearchResult,
@@ -39,6 +40,8 @@ import type {
   GetReadingProgressArgs,
   SaveReadingProgressArgs,
   SaveReadingLocationArgs,
+  GetComicOutlineArgs,
+  SetComicReadingPreferencesArgs,
   SetTxtBookEncodingArgs,
   SaveBookImageArgs,
   DeleteBookArgs,
@@ -114,6 +117,20 @@ export async function importBook(args: ImportBookArgs): Promise<Book> {
 
 export async function selectImportSources(): Promise<SelectedSource[]> {
   return invoke<SelectedSource[]>('select_import_sources').catch(mapError);
+}
+
+export async function selectComicFolder(): Promise<SelectedSource[]> {
+  return invoke<SelectedSource[]>('select_comic_folder').catch(mapError);
+}
+
+export async function getComicOutline(args: GetComicOutlineArgs): Promise<ComicOutline> {
+  return invoke<ComicOutline>('get_comic_outline', args).catch(mapError);
+}
+
+export async function setComicReadingPreferences(
+  args: SetComicReadingPreferencesArgs,
+): Promise<ComicOutline> {
+  return invoke<ComicOutline>('set_comic_reading_preferences', args).catch(mapError);
 }
 
 export async function inspectImportSources(

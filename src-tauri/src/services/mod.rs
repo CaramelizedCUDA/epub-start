@@ -1,4 +1,5 @@
 mod catalog_service;
+mod comic_service;
 mod cover_cache_service;
 mod format_service;
 mod image_service;
@@ -12,6 +13,7 @@ mod search_service;
 mod settings_service;
 
 pub use catalog_service::*;
+pub use comic_service::{comic_outline, read_comic_folder_page, set_comic_reading_preferences};
 pub use cover_cache_service::CoverCache;
 pub use format_service::{
     normalize_entry_path, parse_book_metadata, read_book_resource, read_book_resource_meta,

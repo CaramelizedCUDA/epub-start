@@ -84,6 +84,7 @@ export function BookShelf({
     error,
     loadBooks,
     importFromDialog,
+    importComicFolder,
     relocateSource,
     removeBook,
     clearError,
@@ -223,7 +224,10 @@ export function BookShelf({
               </>}
               <button type="button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? '退出全屏' : '全屏'} title={isFullscreen ? '退出全屏' : '全屏'} aria-pressed={isFullscreen} className="desktop-fullscreen-control hidden h-10 md:grid w-10 place-items-center border border-line text-lg leading-none text-muted transition hover:border-accent hover:bg-surface hover:text-accent focus:outline-none focus:ring-2 focus:ring-accent">⛶</button>
               {mainSection === 'library' && (
-                <button type="button" onClick={() => void importFromDialog()} disabled={isLoading} aria-label="导入书籍（EPUB / TXT）" title="导入书籍（EPUB / TXT）" className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
+                <>
+                  <button type="button" onClick={() => void importComicFolder()} disabled={isLoading} aria-label="导入漫画文件夹" title="导入漫画文件夹" className="flex h-11 items-center rounded-full border border-line bg-surface px-3 text-sm text-ink hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50">文件夹</button>
+                  <button type="button" onClick={() => void importFromDialog()} disabled={isLoading} aria-label="导入书籍（EPUB / TXT / CBZ）" title="导入书籍（EPUB / TXT / CBZ）" className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
+                </>
               )}
             </div>
           </header>
@@ -439,8 +443,8 @@ function EmptyShelf({ onImport }: { onImport: () => void }) {
   return (
     <div className="mt-6 border-l border-accent bg-surface px-6 py-8">
       <p className="font-reading text-2xl text-ink">书架还没有书。</p>
-      <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted">从本地选择 EPUB，书籍会留在这里。阅读记录、系列关系和标签都会围绕这份书架展开。</p>
-      <button type="button" onClick={onImport} className="mt-5 border-b border-accent py-1 text-sm text-accent focus:outline-none focus:ring-2 focus:ring-accent">添加第一本 EPUB <span aria-hidden="true">→</span></button>
+      <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted">从本地选择 EPUB、TXT 或漫画（CBZ / 图片 ZIP / 漫画文件夹）。阅读记录、系列关系和标签都会围绕这份书架展开。</p>
+      <button type="button" onClick={onImport} className="mt-5 border-b border-accent py-1 text-sm text-accent focus:outline-none focus:ring-2 focus:ring-accent">添加第一本书 <span aria-hidden="true">→</span></button>
     </div>
   );
 }

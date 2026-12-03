@@ -14,6 +14,21 @@ pub struct FileMetadata {
     pub last_modified_ts: i64,
 }
 
+/// 漫画文件夹里的一个文件。路径相对选中的那一层，只用 `/`。
+#[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub struct ComicFolderEntry {
+    pub relative_path: String,
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+/// Android SAF 文档树 URI。普通选中的单个文件带 `/document/`，不要当成文件夹。
+pub fn is_android_tree_uri(locator: &str) -> bool {
+    let lower = locator.to_ascii_lowercase();
+    lower.starts_with("content://") && lower.contains("/tree/") && !lower.contains("/document/")
+}
+
 /// Android SAF（Storage Access Framework）选取结果到来源选择的转换。
 /// 从 select_epub_sources 中抽出为纯函数，使"用户取消 → 空列表"、
 /// "无持久 URI → SAF_PERMISSION_DENIED"、"非法 URI → VALIDATION_ERROR"

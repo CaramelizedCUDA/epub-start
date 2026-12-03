@@ -169,7 +169,20 @@ pub fn open_book<R: Runtime>(
         book.source_kind,
         SourceKind::DesktopPath | SourceKind::AndroidContentUri
     ) {
-        if let Err(error) = platform::validate_source_file(app, &book.source_locator) {
+        let source_check = if matches!(book.format, BookFormat::Cbz)
+            && crate::formats::cbz::is_comic_folder_locator(&book.source_locator)
+        {
+            if platform::is_android_tree_uri(&book.source_locator) {
+                validate_android_comic_tree(app, &book.source_locator)
+            } else if std::path::Path::new(&book.source_locator).is_dir() {
+                Ok(())
+            } else {
+                Err("BOOK_SOURCE_UNAVAILABLE: file not found".to_string())
+            }
+        } else {
+            platform::validate_source_file(app, &book.source_locator).map(|_| ())
+        };
+        if let Err(error) = source_check {
             book.status = BookStatus::Missing;
             book.status_detail = Some(error.clone());
             book.updated_at = unix_epoch_millis();
@@ -321,6 +334,9 @@ pub fn relocate_book<R: Runtime>(
     source: SelectedSource,
 ) -> Result<Book, String> {
     platform::validate_selected_source(&source)?;
+    if crate::formats::cbz::is_comic_folder_locator(&source.source_locator) {
+        return relocate_comic_folder(app, db, source_manager, book_id, source);
+    }
     let (old_book, candidate_already_in_use) = {
         let conn = lock_db(db)?;
         let old_book = repository::find_book_by_id(&conn, book_id)
@@ -578,6 +594,89 @@ fn release_rejected_candidate<R: Runtime>(
     }
 }
 
+fn validate_android_comic_tree<R: Runtime>(
+    app: &AppHandle<R>,
+    locator: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        platform::validate_comic_tree(app, locator).map(|_| ())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, locator);
+        Err("BOOK_SOURCE_UNAVAILABLE: comic folder is unavailable".into())
+    }
+}
+
+fn relocate_comic_folder<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &Mutex<Connection>,
+    source_manager: &SourceManager,
+    book_id: &str,
+    source: SelectedSource,
+) -> Result<Book, String> {
+    let (old_book, candidate_already_in_use) = {
+        let conn = lock_db(db)?;
+        let old_book = repository::find_book_by_id(&conn, book_id)
+            .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+            .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?;
+        let candidate_already_in_use =
+            repository::find_book_by_source_locator(&conn, &source.source_locator)
+                .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+                .is_some();
+        (old_book, candidate_already_in_use)
+    };
+    if !matches!(old_book.format, BookFormat::Cbz) {
+        release_rejected_candidate(
+            app,
+            &old_book.source_locator,
+            &source.source_locator,
+            candidate_already_in_use,
+        );
+        return Err(
+            "BOOK_RELOCATION_MISMATCH: candidate does not match the stored comic".to_string(),
+        );
+    }
+    let (fingerprint, package_id) =
+        super::comic_service::folder_fingerprint(app, &source.source_locator)?;
+    let same_revision = old_book
+        .package_identifier
+        .as_deref()
+        .is_some_and(|old| package_id.as_deref() == Some(old) && old.starts_with("cbz:"));
+    if !same_revision && !relocation_matches(&old_book, &fingerprint, &package_id) {
+        release_rejected_candidate(
+            app,
+            &old_book.source_locator,
+            &source.source_locator,
+            candidate_already_in_use,
+        );
+        return Err(
+            "BOOK_RELOCATION_MISMATCH: candidate does not match the stored comic".to_string(),
+        );
+    }
+    let old_locator = old_book.source_locator.clone();
+    let mut updated = old_book;
+    updated.source_locator = source.source_locator.clone();
+    updated.source_kind = source.source_kind;
+    updated.file_size_bytes = fingerprint.file_size_bytes;
+    updated.last_modified_ts = fingerprint.last_modified_ts;
+    updated.package_identifier = package_id;
+    updated.status = BookStatus::Available;
+    updated.status_detail = None;
+    updated.updated_at = unix_epoch_millis();
+    {
+        let conn = lock_db(db)?;
+        repository::update_book_by_id(&conn, &updated)
+            .map_err(|_| "INTERNAL_ERROR: db update failed".to_string())?;
+    }
+    source_manager.invalidate(book_id);
+    if old_locator != source.source_locator {
+        let _ = platform::release_source_permission(app, &old_locator);
+    }
+    Ok(updated)
+}
+
 fn fallback_title(source_locator: &str) -> String {
     Path::new(source_locator)
         .file_stem()
@@ -649,6 +748,24 @@ const MAX_LOCATION_PAYLOAD_BYTES: usize = 8_192;
 const MAX_CFI_CHARS: usize = 4_096;
 
 #[derive(serde::Deserialize)]
+struct FixedPagePayloadV1 {
+    page_index: u32,
+    page_key: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    entry_crc32: Option<u32>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    zoom: Option<f64>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    viewport_x: Option<f64>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    viewport_y: Option<f64>,
+}
+
+#[derive(serde::Deserialize)]
 struct TxtAnchorPayloadV1 {
     byte_offset: u64,
     char_offset: u64,
@@ -697,6 +814,25 @@ pub fn save_reading_location(
                 return Err("VALIDATION_ERROR: invalid epub_cfi location payload".into());
             }
             Some(cfi)
+        }
+        "fixed_page" => {
+            if !matches!(book.format, BookFormat::Cbz) {
+                return Err("VALIDATION_ERROR: fixed_page location requires a CBZ comic".into());
+            }
+            if location_version != 1 {
+                return Err("VALIDATION_ERROR: unsupported fixed_page location version".into());
+            }
+            let parsed: FixedPagePayloadV1 =
+                serde_json::from_str(&location_payload).map_err(|_| {
+                    "VALIDATION_ERROR: malformed fixed_page location payload".to_string()
+                })?;
+            if let Some(key) = parsed.page_key.as_deref() {
+                if crate::formats::cbz::normalize_comic_path(key).is_err() {
+                    return Err("VALIDATION_ERROR: invalid fixed_page page_key".into());
+                }
+            }
+            let _ = parsed.page_index;
+            None
         }
         "txt_anchor" => {
             if !matches!(book.format, BookFormat::Txt) {
