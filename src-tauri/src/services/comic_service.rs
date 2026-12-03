@@ -123,7 +123,6 @@ pub fn commit_cbz<R: Runtime>(
                 repository::insert_book(&conn, &book)
                     .map_err(|_| "INTERNAL_ERROR: db insert failed".to_string())?;
             }
-            attach_series_and_tags(&conn, &book.id, &loaded.catalog, now)?;
             Ok(())
         })();
         match write {
@@ -142,6 +141,13 @@ pub fn commit_cbz<R: Runtime>(
                 cover_cache.discard_candidate(Path::new(path), old_cover.as_deref().map(Path::new));
         }
         return Err(error);
+    }
+    // replace_tags 自带 BEGIN IMMEDIATE 事务；SQLite 不允许嵌套事务，
+    // 所以系列与标签挂载必须在书籍写入事务提交之后单独进行。
+    // 挂载失败留下的是未打标签的书，重新导入会幂等重挂，可自愈。
+    {
+        let conn = lock(db)?;
+        attach_series_and_tags(&conn, &book.id, &loaded.catalog, now)?;
     }
     let _ =
         cover_cache.remove_replaced_cover(old_cover.as_deref(), book.cover_cache_path.as_deref());
