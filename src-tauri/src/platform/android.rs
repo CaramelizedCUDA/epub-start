@@ -70,6 +70,18 @@ pub async fn select_import_sources<R: Runtime>(
     super::selection_from_picker_response(response.cancelled, response.source_locator)
 }
 
+pub async fn select_comic_folder<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Vec<SelectedSource>, String> {
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin_async::<PickResponse>("pickComicTree", ())
+        .await
+        .map_err(|error| format!("SAF_PERMISSION_DENIED: Android folder picker failed: {error}"))?;
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    super::selection_from_picker_response(response.cancelled, response.source_locator)
+}
+
 pub async fn select_epub_sources<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<Vec<SelectedSource>, String> {
@@ -185,6 +197,90 @@ pub fn release_source_permission<R: Runtime>(
     } else {
         Err("SAF_PERMISSION_DENIED: persisted permission was not released".to_string())
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeListResponse {
+    entries_json: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TreeEntryJson {
+    path: String,
+    size: i64,
+    modified: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelativePayload<'a> {
+    source_locator: &'a str,
+    relative_path: &'a str,
+}
+
+pub fn validate_comic_tree<R: Runtime>(
+    app: &AppHandle<R>,
+    source_locator: &str,
+) -> Result<super::FileMetadata, String> {
+    validate_content_uri(source_locator)?;
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin::<InspectResponse>("inspectComicTree", UriPayload { source_locator })
+        .map_err(|error| {
+            format!("BOOK_SOURCE_UNAVAILABLE: persisted comic folder is unavailable: {error}")
+        })?;
+    Ok(super::FileMetadata {
+        file_size_bytes: response.file_size_bytes.max(0),
+        last_modified_ts: response.last_modified_ts.max(0),
+    })
+}
+
+pub fn list_comic_tree<R: Runtime>(
+    app: &AppHandle<R>,
+    source_locator: &str,
+) -> Result<Vec<super::ComicFolderEntry>, String> {
+    validate_content_uri(source_locator)?;
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin::<TreeListResponse>("listComicTree", UriPayload { source_locator })
+        .map_err(|error| {
+            format!("BOOK_SOURCE_UNAVAILABLE: comic folder cannot be listed: {error}")
+        })?;
+    let entries: Vec<TreeEntryJson> = serde_json::from_str(&response.entries_json)
+        .map_err(|_| "BOOK_PARSE_FAILED: comic folder listing is invalid".to_string())?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| super::ComicFolderEntry {
+            relative_path: entry.path,
+            size: u64::try_from(entry.size.max(0)).unwrap_or(0),
+            modified_ms: entry.modified.max(0),
+        })
+        .collect())
+}
+
+pub fn open_comic_tree_file<R: Runtime>(
+    app: &AppHandle<R>,
+    source_locator: &str,
+    relative_path: &str,
+) -> Result<std::fs::File, String> {
+    validate_content_uri(source_locator)?;
+    let response = plugin(app)
+        .0
+        .run_mobile_plugin::<FdResponse>(
+            "openComicRelative",
+            RelativePayload {
+                source_locator,
+                relative_path,
+            },
+        )
+        .map_err(|error| {
+            format!("BOOK_SOURCE_UNAVAILABLE: comic page cannot be opened: {error}")
+        })?;
+    if response.fd < 0 {
+        return Err("BOOK_SOURCE_UNAVAILABLE: Android returned an invalid file descriptor".into());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(response.fd) })
 }
 
 pub fn epub_root_url(book_id: &str) -> String {

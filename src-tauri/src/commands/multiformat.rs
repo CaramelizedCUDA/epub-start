@@ -14,6 +14,37 @@ pub async fn select_import_sources(app: AppHandle) -> Result<Vec<SelectedSource>
 }
 
 #[tauri::command]
+pub async fn select_comic_folder(app: AppHandle) -> Result<Vec<SelectedSource>, String> {
+    platform::select_comic_folder(&app).await
+}
+
+#[tauri::command]
+pub fn get_comic_outline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<crate::db::models::ComicOutline, String> {
+    services::comic_outline(&app, state.db.as_ref(), &book_id)
+}
+
+#[tauri::command]
+pub fn set_comic_reading_preferences(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    book_id: String,
+    reading_direction: String,
+    page_layout: String,
+) -> Result<crate::db::models::ComicOutline, String> {
+    services::set_comic_reading_preferences(
+        &app,
+        state.db.as_ref(),
+        &book_id,
+        &reading_direction,
+        &page_layout,
+    )
+}
+
+#[tauri::command]
 pub fn inspect_import_sources(
     app: AppHandle,
     state: State<'_, AppState>,

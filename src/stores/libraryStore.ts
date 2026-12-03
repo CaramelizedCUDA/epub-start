@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { BookSummary } from '../types/models';
 import {
   selectImportSources,
+  selectComicFolder,
   inspectImportSources,
   commitImportCandidates,
   listBooks,
@@ -16,6 +17,7 @@ interface LibraryState {
 
   loadBooks: () => Promise<void>;
   importFromDialog: () => Promise<void>;
+  importComicFolder: () => Promise<void>;
   relocateSource: (bookId: string) => Promise<void>;
   removeBook: (bookId: string) => Promise<void>;
   clearError: () => void;
@@ -71,6 +73,52 @@ export const useLibraryStore = create<LibraryState>((set) => {
     }
   };
 
+  const importChosenSources = async (
+    choose: () => Promise<Awaited<ReturnType<typeof selectImportSources>>>,
+  ) => {
+    const operationId = beginOperation();
+    try {
+      const sources = await choose();
+      if (sources.length === 0) return; // user cancelled
+
+      const inspection = await inspectImportSources({ sources });
+      const importable = inspection.candidates.filter((c) => c.importable);
+      const rejected = inspection.candidates.filter((c) => !c.importable);
+
+      let importError: unknown | null =
+        rejected.length > 0
+          ? new Error(rejected[0].reason ?? 'BOOK_PARSE_FAILED: 所选文件无法导入')
+          : null;
+
+      if (importable.length > 0) {
+        const result = await commitImportCandidates({
+          inspectionId: inspection.inspection_id,
+          selections: importable.map((c) => ({ candidate_id: c.candidate_id })),
+        });
+        if (result.failed.length > 0 && importError === null) {
+          importError = new Error(result.failed[0].error);
+        }
+      } else {
+        // Consume inspection with empty selection so Android SAF permissions are released.
+        await commitImportCandidates({
+          inspectionId: inspection.inspection_id,
+          selections: [],
+        }).catch(() => undefined);
+      }
+
+      // Refresh even after a partial batch. Keep the refresh operation's
+      // generation so a newer operation or clearError can win the race.
+      const refresh = await refreshBooks();
+      if (importError !== null && refresh.succeeded) {
+        setOperationError(refresh.operationId, importError);
+      }
+    } catch (err) {
+      setOperationError(operationId, err);
+    } finally {
+      finishOperation();
+    }
+  };
+
   return {
     books: [],
     isLoading: false,
@@ -80,49 +128,8 @@ export const useLibraryStore = create<LibraryState>((set) => {
       await refreshBooks();
     },
 
-    importFromDialog: async () => {
-      const operationId = beginOperation();
-      try {
-        const sources = await selectImportSources();
-        if (sources.length === 0) return; // user cancelled
-
-        const inspection = await inspectImportSources({ sources });
-        const importable = inspection.candidates.filter((c) => c.importable);
-        const rejected = inspection.candidates.filter((c) => !c.importable);
-
-        let importError: unknown | null =
-          rejected.length > 0
-            ? new Error(rejected[0].reason ?? 'BOOK_PARSE_FAILED: 所选文件无法导入')
-            : null;
-
-        if (importable.length > 0) {
-          const result = await commitImportCandidates({
-            inspectionId: inspection.inspection_id,
-            selections: importable.map((c) => ({ candidate_id: c.candidate_id })),
-          });
-          if (result.failed.length > 0 && importError === null) {
-            importError = new Error(result.failed[0].error);
-          }
-        } else {
-          // Consume inspection with empty selection so Android SAF permissions are released.
-          await commitImportCandidates({
-            inspectionId: inspection.inspection_id,
-            selections: [],
-          }).catch(() => undefined);
-        }
-
-        // Refresh even after a partial batch. Keep the refresh operation's
-        // generation so a newer operation or clearError can win the race.
-        const refresh = await refreshBooks();
-        if (importError !== null && refresh.succeeded) {
-          setOperationError(refresh.operationId, importError);
-        }
-      } catch (err) {
-        setOperationError(operationId, err);
-      } finally {
-        finishOperation();
-      }
-    },
+    importFromDialog: () => importChosenSources(selectImportSources),
+    importComicFolder: () => importChosenSources(selectComicFolder),
 
     relocateSource: async (bookId) => {
       const operationId = beginOperation();

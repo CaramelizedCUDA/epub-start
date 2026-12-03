@@ -1,4 +1,5 @@
 use super::active::ActiveFormat;
+use super::cbz::CbzFormatHandler;
 use super::epub::EpubFormatHandler;
 use super::txt::TxtFormatHandler;
 use crate::db::models::BookFormat;
@@ -7,8 +8,9 @@ pub fn active_format(format: &BookFormat) -> Result<ActiveFormat, String> {
     match format {
         BookFormat::Epub => Ok(ActiveFormat::Epub(EpubFormatHandler)),
         BookFormat::Txt => Ok(ActiveFormat::Txt(TxtFormatHandler)),
-        BookFormat::Pdf | BookFormat::Cbz | BookFormat::Cbr => Err(format!(
-            "FORMAT_NOT_SUPPORTED: {} support is not unlocked in P3.1",
+        BookFormat::Cbz => Ok(ActiveFormat::Cbz(CbzFormatHandler)),
+        BookFormat::Pdf | BookFormat::Cbr => Err(format!(
+            "FORMAT_NOT_SUPPORTED: {} support is not unlocked yet",
             format_name(format)
         )),
     }

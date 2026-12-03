@@ -173,17 +173,35 @@ pub(crate) fn inspect_stream_content_with_name(
             };
         }
 
-        return InspectedStream {
-            detected_format: None,
-            suggested_title: fallback,
-            file_size_bytes,
-            detected_encoding: None,
-            sha256_hex: None,
-            importable: false,
-            reason: Some(
-                "FORMAT_NOT_SUPPORTED: generic ZIP and CBZ archives are not unlocked in P3.1"
-                    .into(),
-            ),
+        let _ = reader.seek(SeekFrom::Start(0));
+        return match crate::formats::cbz::inspect_zip_reader(reader.as_mut(), &fallback) {
+            Ok(Some(catalog)) => InspectedStream {
+                detected_format: Some(BookFormat::Cbz),
+                suggested_title: catalog.title,
+                file_size_bytes,
+                detected_encoding: None,
+                sha256_hex: None,
+                importable: true,
+                reason: None,
+            },
+            Ok(None) => InspectedStream {
+                detected_format: None,
+                suggested_title: fallback,
+                file_size_bytes,
+                detected_encoding: None,
+                sha256_hex: None,
+                importable: false,
+                reason: Some("FORMAT_NOT_SUPPORTED: ZIP is not an EPUB or an image comic".into()),
+            },
+            Err(error) => InspectedStream {
+                detected_format: Some(BookFormat::Cbz),
+                suggested_title: fallback,
+                file_size_bytes,
+                detected_encoding: None,
+                sha256_hex: None,
+                importable: false,
+                reason: Some(error),
+            },
         };
     }
 
@@ -290,6 +308,49 @@ pub fn inspect_import_sources<R: Runtime>(
                 detected_encoding: None,
                 importable: false,
                 reason: Some(error),
+            };
+            public_candidates.push(candidate.clone());
+            stored_candidates.push(StoredCandidate {
+                candidate,
+                source,
+                sha256_hex: None,
+            });
+            continue;
+        }
+
+        if crate::formats::cbz::is_comic_folder_locator(&source.source_locator) {
+            let inspected = match super::comic_service::describe_comic(
+                app,
+                &source.source_locator,
+                &fallback_title(&source.source_locator),
+            ) {
+                Ok((title, file_size_bytes)) => InspectedStream {
+                    detected_format: Some(BookFormat::Cbz),
+                    suggested_title: title,
+                    file_size_bytes,
+                    detected_encoding: None,
+                    sha256_hex: None,
+                    importable: true,
+                    reason: None,
+                },
+                Err(error) => InspectedStream {
+                    detected_format: Some(BookFormat::Cbz),
+                    suggested_title: fallback_title(&source.source_locator),
+                    file_size_bytes: 0,
+                    detected_encoding: None,
+                    sha256_hex: None,
+                    importable: false,
+                    reason: Some(error),
+                },
+            };
+            let candidate = ImportCandidate {
+                candidate_id,
+                suggested_title: inspected.suggested_title,
+                detected_format: inspected.detected_format,
+                file_size_bytes: inspected.file_size_bytes,
+                detected_encoding: inspected.detected_encoding,
+                importable: inspected.importable,
+                reason: inspected.reason,
             };
             public_candidates.push(candidate.clone());
             stored_candidates.push(StoredCandidate {
@@ -415,6 +476,13 @@ pub fn commit_import_candidates<R: Runtime>(
             Some(BookFormat::Epub) => {
                 import_book(app, db, cover_cache, source_manager, item.source.clone())
             }
+            Some(BookFormat::Cbz) => super::comic_service::commit_cbz(
+                app,
+                db,
+                cover_cache,
+                item.source.clone(),
+                &item.candidate.suggested_title,
+            ),
             Some(BookFormat::Txt) => commit_txt_candidate(
                 app,
                 db,
@@ -425,8 +493,7 @@ pub fn commit_import_candidates<R: Runtime>(
                 item.sha256_hex.as_deref(),
             ),
             Some(other) => Err(format!(
-                "FORMAT_NOT_SUPPORTED: {:?} import is not unlocked in P3.1",
-                other
+                "FORMAT_NOT_SUPPORTED: {other:?} import is not unlocked"
             )),
             None => Err("FORMAT_NOT_SUPPORTED: unrecognized book format".into()),
         };
@@ -670,8 +737,8 @@ mod tests {
         let mut writer = zip::ZipWriter::new(cursor);
         let opts =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("page01.jpg", opts).expect("jpg");
-        writer.write_all(b"\xFF\xD8\xFFfake").expect("write jpg");
+        writer.start_file("readme.txt", opts).expect("txt");
+        writer.write_all(b"not a comic").expect("write txt");
         writer.finish().expect("finish zip").into_inner()
     }
 
@@ -689,6 +756,24 @@ mod tests {
         );
         assert_eq!(result.detected_format, Some(BookFormat::Epub));
         assert_eq!(result.suggested_title, "Renamed EPUB");
+    }
+
+    #[test]
+    fn inspector_accepts_image_zip_as_cbz_comic() {
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let opts =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("page01.jpg", opts).expect("jpg");
+        writer.write_all(b"\xFF\xD8\xFFfake").expect("write jpg");
+        let bytes = writer.finish().expect("finish").into_inner();
+        let result = inspect_stream_content(
+            Box::new(std::io::Cursor::new(bytes.clone())),
+            "/tmp/comic.zip",
+            bytes.len() as i64,
+        );
+        assert!(result.importable, "{:?}", result.reason);
+        assert_eq!(result.detected_format, Some(BookFormat::Cbz));
     }
 
     #[test]

@@ -25,6 +25,7 @@ const readerTests = new Map([['reader', [
   'pagination.test.cjs',
   'reflow-anchor.test.cjs',
   'txtEngine.test.cjs',
+  'comicNavigation.test.cjs',
 ]]]);
 const testSuites = new Map([...libraryTests, ...readerTests]);
 
@@ -123,6 +124,10 @@ export function importBook(args: { source: unknown }): Promise<unknown> {
 
 export function selectImportSources(): Promise<unknown[]> {
   return handlers.selectImportSources();
+}
+
+export function selectComicFolder(): Promise<unknown[]> {
+  return Promise.resolve([]);
 }
 
 export function inspectImportSources(args: { sources: unknown[] }): Promise<ImportInspectionResult> {
@@ -501,6 +506,7 @@ async function prepareBuild(buildRoot, suites) {
       'features/reader/useReadingActivity.ts',
       'features/reader/txt/txtEngine.ts',
       'features/reader/txt/txtStreamLoader.ts',
+      'features/reader/comic/comicNavigation.ts',
       'features/library/seriesSearch.ts',
     ];
     for (const relative of readerSources) {

@@ -60,6 +60,13 @@ export type SaveReadingLocationArgs = {
   progression: number;
 };
 
+export type GetComicOutlineArgs = { bookId: string };
+export type SetComicReadingPreferencesArgs = {
+  bookId: string;
+  readingDirection: 'ltr' | 'rtl' | 'inherit';
+  pageLayout: 'single' | 'continuous_vertical';
+};
+
 export type SetTxtBookEncodingArgs = {
   bookId: string;
   encodingOverride: TxtEncodingOverride;

@@ -112,9 +112,9 @@ commands/  -> IPC 薄适配
 
 标签模块复用同一 `catalog_service` seam：它统一完成标签组/标签输入校验、稳定唯一冲突映射、系列标签读取、书籍直接标签与系列继承标签合并，以及按全部所选有效标签筛选书籍。Command 不组合直接/继承关系，也不在渲染层本地筛选；筛选只返回 `BookSummary`，不得暴露 `source_locator`/`source_kind`。关系替换由仓储在单个事务中完成，直接关系与继承关系重复时只保留直接关系语义。
 
-`BookFormat` 继续位于数据库共享模型中，禁止在 `formats/` 重复定义。B2 当前真实能力接口为 `MetadataProvider`、`ResourceProvider` 与 `SearchContentProvider`；不得声明没有实现的 `TocProvider`/`TextContentProvider` 占位接口，也不得以默认空值、`todo!`、`unimplemented!` 或 panic 伪装支持。`ResourceProvider` 统一提供 EPUB.js 打开目录与正文所需的 `container.xml`、OPF、NAV/NCX、spine XHTML 及其 CSS/图片/字体资源；目录树的解析、DOM 渲染和当前位置推导由后端冻结后的 EPUB.js 统一导航模型完成，Rust 不重复构造目录模型。`SearchContentProvider` 只提取有预算的 spine 纯文本供后端索引，不合成 CFI。当前 `ActiveFormat` 只有 EPUB 实现，其他枚举值由注册表返回稳定的 `FORMAT_NOT_SUPPORTED:`；搜索索引、任务状态和资源预算属于后端，不能由前端本地数组替代。
+`BookFormat` 继续位于数据库共享模型中，禁止在 `formats/` 重复定义。B2 当前真实能力接口为 `MetadataProvider`、`ResourceProvider` 与 `SearchContentProvider`；不得声明没有实现的 `TocProvider`/`TextContentProvider` 占位接口，也不得以默认空值、`todo!`、`unimplemented!` 或 panic 伪装支持。`ResourceProvider` 统一提供 EPUB.js 打开目录与正文所需的 `container.xml`、OPF、NAV/NCX、spine XHTML 及其 CSS/图片/字体资源；目录树的解析、DOM 渲染和当前位置推导由后端冻结后的 EPUB.js 统一导航模型完成，Rust 不重复构造目录模型。`SearchContentProvider` 只提取有预算的 spine 纯文本供后端索引，不合成 CFI。当前 `ActiveFormat` 实现 EPUB、TXT 与 CBZ；PDF/CBR 仍由注册表返回稳定的 `FORMAT_NOT_SUPPORTED:`。CBZ 的章节目录由漫画模块生成，不走 EPUB.js。搜索索引、任务状态和资源预算属于后端，不能由前端本地数组替代。
 
-CFI 的 DOM 解析、高亮 range 生成和渲染继续属于后端冻结后的前端 EPUB.js 适配层；Rust 只保存经过长度校验的透明 CFI 字符串。PDF/CBZ/CBR 的页面能力接口、Cargo Feature 隔离和相关依赖留待 P3 技术选型，不在 B1–B3 提前冻结。
+CFI 的 DOM 解析、高亮 range 生成和渲染继续属于后端冻结后的前端 EPUB.js 适配层；Rust 只保存经过长度校验的透明 CFI 字符串。PDF/CBR 的页面能力与新增依赖仍待后续阶段。CBZ 使用已有的固定页位置、ZIP 预算和 `zip`/`quick-xml` 依赖，不把漫画送进 EPUB/TXT 重排。
 
 `protocol/` 禁止依赖 `formats::epub::*`。资源请求必须按 `book_id -> SourceLease -> ActiveFormat -> ResourceProvider -> Response` 流转；来源租约存活期间缓存不得被淘汰，每个请求使用独立 Reader，禁止共享可变 `ZipArchive`。
 
@@ -177,7 +177,7 @@ src/stores/                  # Zustand 业务状态
 
 纸与墨重构将展示边界落实为 `ReaderChrome`（书名、章节文字、页码与动作回调）、`ReaderSettingsPanel`（当前 EPUB 设置表单）和 `BookActionsSheet`（现有书籍操作）。展示壳不接受 EPUB.js Rendition 或 CFI；`EpubReader` 继续协调引擎、搜索、批注与设置持久化。共享 Tailwind 纸墨 token 只统一颜色与字型，不统一格式能力。
 
-这为后续 TXT/PDF 提供可复用的书架卡片与 Reader 展示壳；当前不增加新格式路由、处理器、能力占位或通用位置。TXT 文本锚点和 PDF 固定页位置、缩放、文本层仍按 P3.0/P3.1/P3.3 评审，不能使用现有 `location_cfi` 冒充。导入继续明确只接受 EPUB。
+书架卡片与 `ReaderChrome` 同时服务 EPUB、TXT 和 CBZ。TXT 使用文本锚点，CBZ 使用 `fixed_page` 页码，都不能写入 `location_cfi`。导入接受 EPUB、TXT，以及按 CBZ 语义入库的漫画归档和本地漫画文件夹。
 
 可重排 EPUB 的正文基线在引擎主题内使用两端对齐、字间分配与行首标点压缩；`text-wrap: pretty` 是浏览器支持时的渐进增强。出版方块级对齐与预格式化内容继续生效，固定版式不注入这组基线。此组规则不修改 EPUB.js 的列宽、列距或正文水平 padding，也不作为章末跳页已修复的证据。
 

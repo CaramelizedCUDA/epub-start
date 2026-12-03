@@ -19,6 +19,10 @@
   - TXT 书内搜索与 `txt_range` 批注的真机交互冒烟（当前纯函数层覆盖）
   - GB18030/Shift-JIS/截断尾部的交互级验证（检测逻辑 Rust 单测覆盖）
 
+### 2026-12-03 本地漫画（Mihon 文件夹 / CBZ）
+
+书架可以导入 CBZ、纯图片 ZIP，以及「系列文件夹里是话文件夹或话压缩包」这种 Mihon 本地库。元数据读 ComicInfo.xml，没有 XML 时用文件夹名和文件名。阅读是逐页图片，不走 EPUB/TXT 重排。CBR/RAR、在线源和 Mihon 备份不在这次里。Windows / Android 真机阅读还需要主人自己点一遍。见 [验证记录](docs/verification/p32-local-comic-2026-12-03.md)。
+
 ### 2026-11-19 v0.2.0 发布候选收口与 P3.0 架构草案（已签发）
 
 在已合入 `main` 的纸与墨 UI 重构（`415c704`，2026-10-11）与重排锚定修复 / Playwright E2E / 暂存区门禁（`8c12282`、`9e64fa2`、`ec82ed4`，2026-10-14）基础上，本轮完成 `v0.2.0`（Android `versionCode = 2000`）发布候选准备与 P3.0 冻结前架构草案，**尚未打 tag、正式签名或发布至 GitHub**：

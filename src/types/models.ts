@@ -61,6 +61,30 @@ export interface BookSummary {
   updated_at: number;
 }
 
+export interface ComicChapterInfo {
+  title: string;
+  number_label: string | null;
+  page_start: number;
+  page_count: number;
+}
+
+export interface ComicPageInfo {
+  index: number;
+  key: string;
+  chapter_index: number;
+  entry_crc32: number | null;
+}
+
+export interface ComicOutline {
+  content_revision: string;
+  reading_direction: 'ltr' | 'rtl' | string;
+  metadata_direction: 'ltr' | 'rtl' | string | null;
+  direction_override: 'ltr' | 'rtl' | string | null;
+  page_layout: 'single' | 'continuous_vertical' | string;
+  chapters: ComicChapterInfo[];
+  pages: ComicPageInfo[];
+}
+
 export interface ReadingProgress {
   book_id: string;
   location_cfi: string | null;

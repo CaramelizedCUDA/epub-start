@@ -384,6 +384,19 @@ fn build_series_index<R: Runtime>(
                 .map_err(|_| "INTERNAL_ERROR: book query failed".to_string())?
                 .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?
         };
+        if !crate::db::models::FormatCapabilities::for_format(&book.format).search {
+            // 漫画没有正文文本。记成「已索引、零篇」，避免系列搜索反复把整本图片当失败。
+            const UNSUPPORTED: &str = "{\"search\":\"unsupported\"}";
+            if !is_ready_with_fingerprint(db, &book.id, UNSUPPORTED)? {
+                persist_documents(
+                    db,
+                    &book.id,
+                    UNSUPPORTED,
+                    &crate::formats::capabilities::SearchExtraction::default(),
+                )?;
+            }
+            continue;
+        }
         let (lease, fingerprint) = match source_manager.acquire(app, &book.id, &book.source_locator)
         {
             Ok(value) => value,

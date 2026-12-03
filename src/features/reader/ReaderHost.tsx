@@ -1,6 +1,7 @@
 // Format-agnostic reader host (ADR-0002 §3): dispatches to the active format
 // adapter by book format / declared capabilities instead of hardcoding EPUB.
 import type { BookFormat, FormatCapabilities, TxtBookEncodingState } from '../../types/models';
+import { ComicReader } from './ComicReader';
 import { EpubReader } from './EpubReader';
 import { TxtReader } from './TxtReader';
 
@@ -43,6 +44,18 @@ export function ReaderHost({
         bookRootUrl={bookRootUrl}
         initialEncoding={fallbackEncoding}
         initialCharOffset={initialCharOffset}
+        onClose={onClose}
+      />
+    );
+  }
+
+  if (format === 'cbz') {
+    return (
+      <ComicReader
+        key={bookId}
+        bookId={bookId}
+        bookTitle={bookTitle}
+        bookRootUrl={bookRootUrl}
         onClose={onClose}
       />
     );

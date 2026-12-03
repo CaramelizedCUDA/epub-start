@@ -337,6 +337,25 @@ fn serve_entry(
         ));
     }
 
+    if matches!(book.format, crate::db::models::BookFormat::Cbz)
+        && crate::formats::cbz::is_comic_folder_locator(&book.source_locator)
+    {
+        // 文件夹不是一个可以 Seek 的压缩包，不能走 EPUB/TXT 那条租约。
+        let resource =
+            crate::services::read_comic_folder_page(app, &book.source_locator, &entry_path)
+                .map_err(map_resource_error)?;
+        if is_head {
+            return Ok(ServedEntry::Head {
+                total_len: resource.body.len() as u64,
+                mime: resource.mime,
+            });
+        }
+        return Ok(ServedEntry::Full {
+            body: resource.body,
+            mime: resource.mime,
+        });
+    }
+
     let (lease, _) = state
         .source_manager
         .acquire(app, &book.id, &book.source_locator)
