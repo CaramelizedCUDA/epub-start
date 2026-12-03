@@ -129,6 +129,7 @@ function fillDialog(filePath) {
 
 async function importBook(page, filePath, title, { timeoutMs = 90000 } = {}) {
   await page.getByRole('button', { name: '导入' }).first().click();
+  await page.getByRole('menuitem', { name: '添加单本书籍' }).click();
   if (MANUAL_DIALOG) {
     console.log(`  [manual] 请在文件对话框中选择: ${filePath}`);
   } else {

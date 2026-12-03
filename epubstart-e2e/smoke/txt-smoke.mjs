@@ -80,6 +80,7 @@ async function closeApp(browser) {
 
 async function importViaDialog(page, filePath, expectedTitleFragment) {
   await page.getByRole('button', { name: '导入' }).first().click();
+  await page.getByRole('menuitem', { name: '添加单本书籍' }).click();
   await sleep(900);
   const card = page
     .locator('article.library-book-card')

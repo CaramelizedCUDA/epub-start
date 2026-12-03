@@ -99,6 +99,16 @@ export function BookShelf({
   // Only the selected book is presentation state; all actions retain the real store.
   const [actionsBookId, setActionsBookId] = useState<string | null>(null);
   const [detailBookId, setDetailBookId] = useState<string | undefined>();
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setImportMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [importMenuOpen]);
   const actionsBook = books.find((book) => book.id === actionsBookId) ?? null;
   const isCollectionSection = ['library', 'series', 'tags'].includes(activeSection);
   const mainSection = ['footprint', 'settings'].includes(activeSection) ? activeSection : 'library';
@@ -224,10 +234,18 @@ export function BookShelf({
               </>}
               <button type="button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? '退出全屏' : '全屏'} title={isFullscreen ? '退出全屏' : '全屏'} aria-pressed={isFullscreen} className="desktop-fullscreen-control hidden h-10 md:grid w-10 place-items-center border border-line text-lg leading-none text-muted transition hover:border-accent hover:bg-surface hover:text-accent focus:outline-none focus:ring-2 focus:ring-accent">⛶</button>
               {mainSection === 'library' && (
-                <>
-                  <button type="button" onClick={() => void importComicFolder()} disabled={isLoading} aria-label="导入漫画文件夹" title="导入漫画文件夹" className="flex h-11 items-center rounded-full border border-line bg-surface px-3 text-sm text-ink hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50">文件夹</button>
-                  <button type="button" onClick={() => void importFromDialog()} disabled={isLoading} aria-label="导入书籍（EPUB / TXT / CBZ）" title="导入书籍（EPUB / TXT / CBZ）" className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
-                </>
+                <div className="relative">
+                  <button type="button" onClick={() => setImportMenuOpen((open) => !open)} disabled={isLoading} aria-label="导入" title="导入" aria-haspopup="menu" aria-expanded={importMenuOpen} className="flex h-11 items-center gap-1 rounded-full border border-line bg-surface px-4 text-sm font-semibold text-accent transition hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-50"><span className="text-xl" aria-hidden="true">+</span>导入</button>
+                  {importMenuOpen && (
+                    <>
+                      <button type="button" tabIndex={-1} aria-label="关闭导入菜单" className="fixed inset-0 z-40 cursor-default" onClick={() => setImportMenuOpen(false)} />
+                      <div role="menu" aria-label="导入方式" className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border border-line bg-surface p-1.5 shadow-xl shadow-black/10">
+                        <button type="button" role="menuitem" disabled={isLoading} onClick={() => { setImportMenuOpen(false); void importFromDialog(); }} className="flex w-full flex-col gap-0.5 rounded-xl px-3 py-2.5 text-left transition hover:bg-subtle focus:outline-none focus-visible:bg-subtle disabled:opacity-50"><span className="text-sm font-medium text-ink">添加单本书籍</span><span className="text-xs text-muted">EPUB / TXT / CBZ 或图片 ZIP</span></button>
+                        <button type="button" role="menuitem" disabled={isLoading} onClick={() => { setImportMenuOpen(false); void importComicFolder(); }} className="flex w-full flex-col gap-0.5 rounded-xl px-3 py-2.5 text-left transition hover:bg-subtle focus:outline-none focus-visible:bg-subtle disabled:opacity-50"><span className="text-sm font-medium text-ink">添加一整个文件夹</span><span className="text-xs text-muted">Mihon 风格的漫画系列文件夹</span></button>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
             </div>
           </header>
