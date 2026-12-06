@@ -622,20 +622,20 @@ const READING_PALETTES = {
   light: {
     background: '#fbfaf6', color: '#25241f', paper: '251 250 246',
     surface: '251 250 246', subtle: '235 232 224', ink: '37 36 31',
-    muted: '113 110 100', line: '135 129 118', accent: '44 107 100',
+    muted: '113 110 100', line: '221 217 207', accent: '44 107 100',
     'accent-soft': '227 237 231', danger: '163 63 50',
   },
   sepia: {
     background: '#f6ecd8', color: '#43392d', paper: '246 236 216',
     surface: '241 230 204', subtle: '231 218 190', ink: '67 57 45',
-    muted: '116 102 81', line: '136 119 93', accent: '44 107 100',
+    muted: '116 102 81', line: '216 203 177', accent: '44 107 100',
     'accent-soft': '222 226 202', danger: '155 59 46',
   },
   dark: {
     // 深色使用暖炭灰而不是近纯黑，正文与工具也一起降低明暗反差。
     background: '#262520', color: '#d6d0c3', paper: '38 37 32',
     surface: '44 43 37', subtle: '54 52 45', ink: '214 208 195',
-    muted: '163 157 144', line: '132 127 114', accent: '137 183 165',
+    muted: '163 157 144', line: '75 72 63', accent: '137 183 165',
     'accent-soft': '45 60 50', danger: '221 147 133',
   },
 };
