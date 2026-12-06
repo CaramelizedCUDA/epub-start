@@ -143,6 +143,11 @@ export function planGateSteps(files) {
       cmd: CARGO_CMD,
       args: ["check", "--manifest-path", "src-tauri/Cargo.toml"],
     });
+    steps.push({
+      label: "Rust 单元测试 (cargo test)",
+      cmd: CARGO_CMD,
+      args: ["test", "--manifest-path", "src-tauri/Cargo.toml", "--all-features"],
+    });
   }
 
   return steps;

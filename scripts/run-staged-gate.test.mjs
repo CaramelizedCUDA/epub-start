@@ -31,6 +31,13 @@ test("改依赖清单：触发 harness（EPUB.js 基线受版本影响）", () =
   assert.ok(argsOf(["package.json"]).includes("run test:e2e:harness"));
 });
 
+test("改 Rust 源码：触发格式、编译与 cargo test", () => {
+  const steps = argsOf(["src-tauri/src/services/library_service.rs"]);
+  assert.ok(steps.includes("fmt --manifest-path src-tauri/Cargo.toml --check"));
+  assert.ok(steps.includes("check --manifest-path src-tauri/Cargo.toml"));
+  assert.ok(steps.includes("test --manifest-path src-tauri/Cargo.toml --all-features"));
+});
+
 test("改 bookshelf 子集：只跑 library 子集", () => {
   const steps = argsOf(["src/features/bookshelf/BookshelfView.tsx"]);
   assert.ok(steps.includes("run test:frontend -- --library library"));
