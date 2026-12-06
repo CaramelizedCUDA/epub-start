@@ -1605,4 +1605,57 @@ mod tests {
             .expect("v5 fts still readable after v6 rollback");
         assert_eq!(fts_hits, 1);
     }
+
+    #[test]
+    fn test_published_migrations_v1_through_v6_are_immutable() {
+        let sha256_lf = |sql: &str| {
+            let normalized = sql.replace("\r\n", "\n");
+            let mut hasher = crate::formats::txt::sha256::Sha256::new();
+            hasher.update(normalized.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let frozen = [
+            (
+                "V1_SCHEMA",
+                V1_SCHEMA,
+                "c0b81cb07fea9256d0b66930dbacf00cb35722e1239c1361ae2a8f366d0df048",
+            ),
+            (
+                "V2_SCHEMA",
+                V2_SCHEMA,
+                "18c9d005983e9fc36fb6817f1cfa19fe8dfc5014d22479d3576e78c2a0de402a",
+            ),
+            (
+                "V3_SCHEMA",
+                V3_SCHEMA,
+                "95123fec78d6151e9111ad8eb4ae5014f4293bcc23d234f7f29ff1ed9410c4fc",
+            ),
+            (
+                "V4_SCHEMA",
+                V4_SCHEMA,
+                "a7a9cd69cafeec42b50c5aec4be36c9816e37834cba16f4b80f4b7ef78f63368",
+            ),
+            (
+                "V5_SCHEMA",
+                V5_SCHEMA,
+                "44ebf62e812404c8ac1a2d4dfb9e55272f6525297a63f78457a8a4e1fcd8cee8",
+            ),
+            (
+                "V6_SCHEMA",
+                V6_SCHEMA,
+                "ec58aed5b12e6888293ef887878e3c57450e681f104cbcb65bf22c5892679f6e",
+            ),
+        ];
+        for (name, sql, expected) in frozen {
+            assert_eq!(
+                sha256_lf(sql),
+                expected,
+                "Published migration {name} was modified; schema migrations are append-only — add V7 instead."
+            );
+        }
+    }
 }

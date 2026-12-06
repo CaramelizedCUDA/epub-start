@@ -149,7 +149,7 @@ impl StreamingUtf8Validator {
             }
         }
 
-        while !chunk.is_empty() {
+        if !chunk.is_empty() {
             match std::str::from_utf8(chunk) {
                 Ok(_) => return,
                 Err(error) => {

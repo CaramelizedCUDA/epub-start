@@ -645,3 +645,46 @@ pub struct DeleteReadingHistoryResult {
     pub deleted_sessions: i64,
     pub deleted_segments: i64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn book_summary_never_serializes_source_locator_or_source_kind() {
+        let summary = BookSummary::from(Book {
+            id: "b1".into(),
+            title: "Title".into(),
+            authors: vec!["Author".into()],
+            format: BookFormat::Epub,
+            cover_cache_path: None,
+            source_locator: "/secret/host/path/book.epub".into(),
+            source_kind: SourceKind::DesktopPath,
+            file_size_bytes: 1024,
+            last_modified_ts: 1,
+            package_identifier: None,
+            status: BookStatus::Available,
+            status_detail: None,
+            added_at: 1,
+            updated_at: 1,
+        });
+        let value = serde_json::to_value(&summary).unwrap();
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("source_locator"));
+        assert!(!obj.contains_key("source_kind"));
+    }
+
+    #[test]
+    fn book_format_forbids_zip_and_uses_snake_case() {
+        for (variant, wire) in [
+            (BookFormat::Epub, "\"epub\""),
+            (BookFormat::Txt, "\"txt\""),
+            (BookFormat::Pdf, "\"pdf\""),
+            (BookFormat::Cbz, "\"cbz\""),
+            (BookFormat::Cbr, "\"cbr\""),
+        ] {
+            assert_eq!(serde_json::to_string(&variant).unwrap(), wire);
+        }
+        assert!(serde_json::from_str::<BookFormat>("\"zip\"").is_err());
+    }
+}

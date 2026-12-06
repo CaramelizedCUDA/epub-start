@@ -1,6 +1,16 @@
 // MSVC 链接器构建 cdylib 时向 stdout 打印 "Creating library ..."，
 // cargo 将其作为 linker_messages 警告上抛；该输出无害，按项目惯例静默。
 #![allow(linker_messages)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+    )
+)]
 
 mod commands;
 mod db;
@@ -19,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[allow(clippy::expect_used)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "android"))]

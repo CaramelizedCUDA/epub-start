@@ -1,5 +1,5 @@
 // IPC type mirrors: command argument and return types.
-// Must stay in sync with IPC.md and Rust #[tauri::command] signatures.
+// Checked against Rust #[tauri::command] signatures by scripts/check-repo-invariants.mjs.
 //
 // RULE: flat Tauri command params use camelCase (Tauri default conversion).
 //       Nested struct params and return types use snake_case (serde rename_all).

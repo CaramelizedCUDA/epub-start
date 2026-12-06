@@ -1,4 +1,4 @@
-// 静态架构检查：把 ARCHITECTURE.md:187 的两条硬约束变成能在 CI 里跑的脚本。
+// 静态架构检查：检查分页阅读器的两条硬约束。
 //
 //   node scripts/check-architecture.mjs                 扫描仓库的 src/
 //   node scripts/check-architecture.mjs --root ../src   指定扫描目录
@@ -28,7 +28,7 @@ export const RULES = [
     id: "no-direct-resize",
     severity: "error",
     allowIn: [/(^|\/)features\/reader\/engine\/reflow\.ts$/],
-    message: "不能直接调用 rendition.resize()，必须经过 reflow.ts 的 preserveAndReflow（ARCHITECTURE.md:187）",
+    message: "不能直接调用 rendition.resize()，必须经过 reflow.ts 的 preserveAndReflow",
     res: [/\b\w*[Rr]endition\w*(?:\??\.\w+)*?\??\.resize\s*\(/g],
     bad: [
       "rendition.resize(w, h)",
@@ -49,7 +49,7 @@ export const RULES = [
   {
     id: "no-doc-root-transform",
     severity: "error",
-    message: "分页模式下不能用 top/transform 平移 iframe 文档根元素，会破坏 EPUB.js 的多列坐标（ARCHITECTURE.md:187）",
+    message: "分页模式下不能用 top/transform 平移 iframe 文档根元素，会破坏 EPUB.js 的多列坐标",
     res: [
       /\bdocumentElement\s*\.\s*style\s*\.\s*(?:top|transform|translate)\s*=/g,
       /\bdocumentElement\s*\.\s*style\s*\.\s*setProperty\s*\(\s*['"`](?:top|transform|translate)['"`]/g,

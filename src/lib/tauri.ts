@@ -363,7 +363,7 @@ export async function rebuildSearchIndex(
 
 /**
  * Feature-gated B3 diagnostic only. Normal production builds do not register
- * this command; it is intentionally not part of the stable 49-command set.
+ * this command.
  */
 export async function getB3PrivateDataReport(): Promise<B3PrivateDataReport> {
   return invoke<B3PrivateDataReport>('get_b3_private_data_report').catch(mapError);

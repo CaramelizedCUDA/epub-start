@@ -71,16 +71,26 @@ export function planGateSteps(files) {
     (f) => f === "package.json" || f === "package-lock.json",
   );
   const touchesRust = norm.some((f) => f.startsWith("src-tauri/"));
-  const touchesUnwrapRegistry =
+  const touchesInvariants =
+    touchesFrontend ||
     touchesRust ||
+    touchesDependencyManifest ||
     norm.some(
       (f) =>
-        f === "BACKEND_AUDIT.md" ||
-        f === "TODO.md" ||
+        f === "scripts/check-repo-invariants.mjs" ||
+        f === "scripts/check-repo-invariants.test.mjs" ||
         f === "scripts/audit-unwrap.mjs",
     );
 
   const steps = [];
+
+  if (touchesInvariants) {
+    steps.push({
+      label: "仓库架构/IPC/依赖/安全静态不变量 (check:invariants)",
+      cmd: NPM_CMD,
+      args: ["run", "check:invariants"],
+    });
+  }
 
   if (touchesFrontend) {
     steps.push({
@@ -124,19 +134,16 @@ export function planGateSteps(files) {
     });
   }
 
-  if (touchesUnwrapRegistry) {
-    steps.push({
-      label: "Rust unwrap 统计登记一致性 (audit:check)",
-      cmd: NPM_CMD,
-      args: ["run", "audit:check"],
-    });
-  }
-
   if (touchesRust) {
     steps.push({
       label: "Rust 格式检查 (cargo fmt --check)",
       cmd: CARGO_CMD,
       args: ["fmt", "--manifest-path", "src-tauri/Cargo.toml", "--check"],
+    });
+    steps.push({
+      label: "Rust Clippy 禁 panic/unwrap 检查 (lint:rust)",
+      cmd: NPM_CMD,
+      args: ["run", "lint:rust"],
     });
     steps.push({
       label: "Rust 编译检查 (cargo check)",
