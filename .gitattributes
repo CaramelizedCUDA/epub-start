@@ -1,2 +1,3 @@
 # 文本文件统一以 LF 入库，检出换行由本机 git 配置决定；二进制由 git 自动识别
 * text=auto
+epubstart-e2e/e2e/__snapshots__/** text eol=lf
