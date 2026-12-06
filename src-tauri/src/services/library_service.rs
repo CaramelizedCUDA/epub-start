@@ -708,8 +708,9 @@ pub fn get_reading_progress(
 
 /// Persists the current reading position with upsert semantics.
 ///
-/// `location_cfi` must be a valid EPUB CFI string and `progression`
-/// must be in the range [0.0, 1.0]. Re-queries the row after the
+/// `location_cfi` must be a non-empty EPUB CFI string within the
+/// character limit, `progression` must be in the range [0.0, 1.0],
+/// and the target book must be an EPUB. Re-queries the row after the
 /// upsert so callers receive canonical stored values.
 pub fn save_reading_progress(
     db: &Mutex<Connection>,
@@ -723,6 +724,18 @@ pub fn save_reading_progress(
             progression
         ));
     }
+    let location_cfi = location_cfi.trim().to_string();
+    if location_cfi.is_empty() || location_cfi.chars().count() > MAX_CFI_CHARS {
+        return Err("VALIDATION_ERROR: invalid epub_cfi location".into());
+    }
+
+    let conn = lock_db(db)?;
+    let book = repository::find_book_by_id(&conn, &book_id)
+        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
+        .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?;
+    if !matches!(book.format, BookFormat::Epub) {
+        return Err("VALIDATION_ERROR: epub_cfi location requires an EPUB book".into());
+    }
 
     let progress = ReadingProgress {
         book_id,
@@ -735,7 +748,6 @@ pub fn save_reading_progress(
         updated_at: unix_epoch_millis(),
     };
 
-    let conn = lock_db(db)?;
     repository::upsert_reading_progress_and_state(&conn, &progress)
         .map_err(|_| "INTERNAL_ERROR: db upsert failed".to_string())?;
 
@@ -1048,6 +1060,48 @@ mod tests {
             Err(error) => assert_eq!(error, "BOOK_RESOURCE_LIMIT_EXCEEDED: cover cache is full"),
             Ok(_) => panic!("resource limit must abort the import"),
         }
+    }
+
+    #[test]
+    fn save_reading_progress_rejects_non_epub_book() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
+        crate::db::migrations::run_migrations(&conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO books VALUES ('txt-book','TXT Title','[]','txt',NULL,'/novel.txt','desktop_path',1024,2,NULL,'available',NULL,3,4)",
+            [],
+        )
+        .expect("insert txt book");
+        let db = Mutex::new(conn);
+
+        let error = save_reading_progress(&db, "txt-book".into(), "epubcfi(/6/2)".into(), 0.5)
+            .expect_err("TXT book must reject the EPUB-only progress command");
+        assert!(error.starts_with("VALIDATION_ERROR:"));
+    }
+
+    #[test]
+    fn save_reading_progress_enforces_cfi_character_limit() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
+        crate::db::migrations::run_migrations(&conn).expect("migrate");
+        conn.execute(
+            "INSERT INTO books VALUES ('epub-book','EPUB Title','[]','epub',NULL,'/book.epub','desktop_path',1024,2,NULL,'available',NULL,3,4)",
+            [],
+        )
+        .expect("insert epub book");
+        let db = Mutex::new(conn);
+
+        let empty = save_reading_progress(&db, "epub-book".into(), "   ".into(), 0.5)
+            .expect_err("blank CFI must be rejected");
+        assert!(empty.starts_with("VALIDATION_ERROR:"));
+
+        let too_long = "x".repeat(MAX_CFI_CHARS + 1);
+        let error = save_reading_progress(&db, "epub-book".into(), too_long, 0.5)
+            .expect_err("CFI over 4096 characters must be rejected");
+        assert!(error.starts_with("VALIDATION_ERROR:"));
+
+        let boundary = "x".repeat(MAX_CFI_CHARS);
+        let saved = save_reading_progress(&db, "epub-book".into(), boundary.clone(), 0.5)
+            .expect("CFI at 4096 characters is accepted");
+        assert_eq!(saved.location_cfi.as_deref(), Some(boundary.as_str()));
     }
 
     #[test]

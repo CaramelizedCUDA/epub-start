@@ -12,12 +12,19 @@ import { matrix, REFLOW_STEPS, SETTINGS } from "./matrix.ts";
 import { summaryJson } from "./summary.ts";
 import { advance, installWalker, readAnchor, readCurrent, readFontStatus, walkBook } from "./walk.ts";
 import { signature } from "./types.ts";
+import { readUnhandledIpcCommands } from "./app/tauri-mock.ts";
 
 // 已知问题先在这里挂起（写清楚原因和链接），不要让它们把整套测试长期染红。
 // 例：{ "long-chapter": ["roundtrip-prev"] }  // EPUB.js 在尾页补丁后 prev 落到半页，见 issue #xx
 const KNOWN: Record<string, string[]> = {};
 
 const M = matrix();
+
+test.afterEach(async ({ page }) => {
+  if (TARGET !== "app") return;
+  const unhandled = await readUnhandledIpcCommands(page);
+  expect(unhandled, `Tauri mock 缺少 IPC handler：${unhandled.join(", ")}`).toEqual([]);
+});
 
 for (const vp of M.viewports) {
   test.describe(`视口 ${vp.id}`, () => {

@@ -176,9 +176,9 @@ export function ComicReader({ bookId, bookTitle, bookRootUrl, onClose }: ComicRe
         onPrevious={() => goTo(pageRef.current - 1)}
         onNext={() => goTo(pageRef.current + 1)}
         onPanel={(next) => setPanel((current) => (current === next ? null : next))}
-        onFullscreen={() => {
-          const next = !isCurrentWindowFullscreen();
-          void setCurrentWindowFullscreen(next);
+        onFullscreen={async () => {
+          const next = !(await isCurrentWindowFullscreen());
+          await setCurrentWindowFullscreen(next);
           setFullscreen(next);
         }}
         onToggleVisible={() => setChromeVisible((visible) => !visible)}

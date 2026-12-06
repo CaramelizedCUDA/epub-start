@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 export interface TauriMockBook {
   id: string;
   title: string;
+  format?: string;
 }
 
 export interface TauriMockConfig {
@@ -41,7 +42,7 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
     id: b.id,
     title: b.title,
     authors: ["E2E"],
-    format: "epub",
+    format: b.format ?? "epub",
     cover_cache_path: null,
     file_size_bytes: 0,
     last_modified_ts: now,
@@ -52,6 +53,17 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
     updated_at: now,
   });
   const find = (id: string) => cfg.books.find((b) => b.id === id) ?? cfg.books[0]!;
+  const comicOutline = {
+    content_revision: "e2e-comic",
+    reading_direction: "ltr",
+    metadata_direction: null,
+    direction_override: null,
+    page_layout: "single",
+    chapters: [{ title: "Comic Chapter", number_label: null, page_start: 0, page_count: 1 }],
+    pages: [{ index: 0, key: "page-1.png", chapter_index: 0, entry_crc32: 1 }],
+  };
+  let fullscreen = false;
+  let nextEventId = 1;
   const handlers: Record<string, (args: any) => unknown> = {
     list_books: () => cfg.books.map(summaryOf),
     open_book: (args) => {
@@ -68,24 +80,51 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
     clear_book_reading_settings: () => null,
     get_reading_progress: () => null,
     save_reading_progress: () => null,
+    save_reading_location: () => null,
+    get_comic_outline: () => comicOutline,
+    set_comic_reading_preferences: () => comicOutline,
     begin_reading_activity: () => null,
     observe_reading_activity: () => null,
+    get_library_reading_overview: (args) => ({
+      duration: {
+        period: args.period,
+        range_start_local_date: "2026-12-01",
+        range_end_local_date: "2026-12-31",
+        total_reading_ms: 0,
+        buckets: [],
+      },
+      continue_reading: null,
+      recommendations: [],
+    }),
     list_notes: () => [],
     list_book_tags: () => [],
     list_tags: () => [],
     list_tag_groups: () => [],
     list_series: () => [],
+    "plugin:window|is_fullscreen": () => fullscreen,
+    "plugin:window|set_fullscreen": (args) => {
+      fullscreen = args?.value === true;
+      return null;
+    },
+    "plugin:event|listen": () => nextEventId++,
+    "plugin:event|unlisten": () => null,
   };
   const unhandled: string[] = [];
+  const calls: Array<{ cmd: string; args: unknown }> = [];
   w.__E2E_IPC_UNHANDLED__ = unhandled;
+  w.__E2E_IPC_CALLS__ = calls;
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: () => undefined,
+  };
   w.__TAURI_INTERNALS__ = {
     transformCallback: () => 0,
     unregisterCallback: () => undefined,
     convertFileSrc: (p: string) => p,
     invoke: (cmd: string, args: any) => {
+      calls.push({ cmd, args: args ?? {} });
       const h = handlers[cmd];
       if (!h) {
-        unhandled.push(cmd);
+        if (!unhandled.includes(cmd)) unhandled.push(cmd);
         console.warn("[tauri-mock] unhandled command: " + cmd);
         return Promise.resolve(null);
       }
@@ -96,6 +135,10 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
 
 export async function installTauriMock(page: Page, cfg: TauriMockConfig): Promise<void> {
   await page.addInitScript(injectTauriMock, { ...cfg, defaults: DEFAULT_SETTINGS });
+}
+
+export async function readUnhandledIpcCommands(page: Page): Promise<string[]> {
+  return page.evaluate(() => ((window as any).__E2E_IPC_UNHANDLED__ ?? []) as string[]);
 }
 
 export { DEFAULT_SETTINGS };

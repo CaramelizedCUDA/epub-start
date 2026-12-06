@@ -4,10 +4,11 @@ use crate::services;
 
 /// Persists the current reading position.
 ///
-/// location_cfi must be a valid EPUB CFI string and progression
-/// must be in the range [0.0, 1.0]. Uses upsert semantics so repeated
-/// saves are idempotent. Validation, timestamps and the post-upsert
-/// re-query live in services::save_reading_progress.
+/// location_cfi must be a non-empty EPUB CFI string within the character
+/// limit, progression must be in the range [0.0, 1.0], and the target
+/// book must be an EPUB. Uses upsert semantics so repeated saves are
+/// idempotent. Validation, timestamps and the post-upsert re-query live
+/// in services::save_reading_progress.
 #[tauri::command]
 pub fn save_reading_progress(
     state: tauri::State<AppState>,

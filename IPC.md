@@ -112,7 +112,7 @@ export interface ReadingProgress {
 | `open_book` | Rust：`book_id`; TS：`{ bookId: string }` | `OpenBookResult` | 校验来源；Android 必须在应用重启后重新确认持久读取权限和 Provider 可访问性。失效时更新 `missing` 并返回不可用错误。成功返回以 `/` 结尾的 `epub_root_url` 与图书；EPUB.js 从该根地址相对请求 `META-INF/container.xml`，再请求 OPF、NAV/NCX、spine 与关联资源。 |
 | `relocate_book` | Rust：`book_id`, `source`; TS：`{ bookId: string, source: SelectedSource }` | `Book` | 候选必须已通过平台权限校验。完整大小/mtime 指纹匹配，或在元数据不完整时匹配非空 OPF 标识符，才更新原记录。Android 失败候选应尽力释放新授权；前端仅在成功后重试打开。 |
 | `get_reading_progress` | Rust：`book_id`; TS：`{ bookId: string }` | `ReadingProgress \| null` | 只读；前端将 EPUB CFI 交给 EPUB.js。 |
-| `save_reading_progress` | Rust：`book_id`, `location_cfi`, `progression`; TS：`{ bookId: string, locationCfi: string, progression: number }` | `ReadingProgress` | 校验 EPUB 和 progression 范围，upsert 进度。前端在定位变化后节流调用。 |
+| `save_reading_progress` | Rust：`book_id`, `location_cfi`, `progression`; TS：`{ bookId: string, locationCfi: string, progression: number }` | `ReadingProgress` | 目标图书必须存在且为 EPUB；`location_cfi` 修剪后必须非空且最多 4,096 个 Unicode 字符，`progression` 必须在 `[0.0, 1.0]`。非法参数或非 EPUB 返回 `VALIDATION_ERROR:`，图书不存在返回 `BOOK_NOT_FOUND:`；校验通过后 upsert 进度。前端在定位变化后节流调用。 |
 | `delete_book` | Rust：`book_id`; TS：`{ bookId: string }` | `String`（已删除 book_id） | 删除图书及级联的进度和笔记；清理内存 EPUB、封面缓存文件，并在 Android 尽力释放持久 SAF 授权。前端从本地状态移除对应卡片，无需重新加载列表。 |
 | `save_book_image` | Rust：`book_id`, `entry_path`; TS：`{ bookId: string, entryPath: string }` | `boolean` | 校验图书可用状态和 EPUB 内部规范化路径，经来源租约与格式资源能力读取单个 `image/*` 条目并应用既有 50 MiB 单条目/ZIP 总预算；桌面调用系统保存对话框，保存成功返回 `true`，用户取消返回 `false`。Android 在 SAF `ACTION_CREATE_DOCUMENT` 能力完成前返回 `FORMAT_NOT_SUPPORTED:`。不得返回来源定位符、目标路径或图片字节给前端。 |
 
