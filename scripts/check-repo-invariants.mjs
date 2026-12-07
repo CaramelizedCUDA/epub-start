@@ -6,6 +6,11 @@ import ts from 'typescript';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+export const APPROVED_CAPABILITIES = {
+  'src-tauri/capabilities/default.json': ['core:default', 'core:window:allow-set-fullscreen'],
+  'src-tauri/capabilities/desktop-dialog.json': ['dialog:default', 'dialog:allow-open'],
+};
+
 export const APPROVED_DEPS = {
   rootDependencies: [
     '@tauri-apps/api',
@@ -34,6 +39,7 @@ export const APPROVED_DEPS = {
     'typescript',
   ],
   cargoDependencies: [
+    'encoding_rs',
     'quick-xml',
     'rusqlite',
     'serde',
@@ -45,15 +51,23 @@ export const APPROVED_DEPS = {
     'uuid',
     'zip',
   ],
-  bannedAlways: [
-    'jni',
-    'unrar',
-    'unrar-android',
-    'js7z',
-    '7z-wasm',
-    'redux',
-    '@reduxjs/toolkit',
-  ],
+  // Permanently banned regardless of the allowlists above. Each entry carries the
+  // red line that bans it so the failure message can say which one was hit.
+  bannedAlways: {
+    // ADR 0005 (approved by the user on 2026-12-02): RARLAB UnRAR and the 7-Zip
+    // RAR codecs may never enter a GPL-3.0-only release build.
+    licence: {
+      packages: ['unrar', 'unrar-android', 'js7z', '7z-wasm'],
+      reason:
+        "the RARLAB UnRAR licence and the 7-Zip RAR codecs (LGPL + unRAR restriction) are incompatible with this project's GPL-3.0-only licence (ADR 0005, P3.4 CBR red line approved 2026-12-02). Use a GPL-3.0 compatible decoder such as libarchive (BSD-2-Clause). ADR 0005 is no longer in the repository; read it with 'git show a7443b4^:docs/adr/0005-p3-bundle-budget-and-dependencies.md'.",
+    },
+    // Architecture rule: the project must not add `jni` directly.
+    architecture: {
+      packages: ['jni'],
+      reason:
+        "the project must not add this package directly (architecture rule: commands and the protocol layer must never call Kotlin, JNI or Android APIs; Tauri's own transitive dependency is not a project allowlist entry).",
+    },
+  },
 };
 
 function walkFiles(dir, predicate, out = []) {
@@ -202,39 +216,64 @@ function lineNumberAt(text, index) {
   return text.slice(0, index).split('\n').length;
 }
 
+const DEP_TABLE_KEYED = /^(?:.+\.)?(?:dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$/;
+const DEP_TABLE_PLAIN = /^(?:.+\.)?(?:dependencies|dev-dependencies|build-dependencies)$/;
+
 export function parseCargoDependencyNames(cargoToml) {
   const names = new Set();
   let inDepSection = false;
+  let tableKey = null;
+  let inlineKey = null;
   for (const rawLine of cargoToml.split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, '').trim();
     if (!line) continue;
     const section = line.match(/^\[(.+)\]$/);
     if (section) {
       const header = section[1].trim();
-      inDepSection =
-        header === 'dependencies' ||
-        header === 'build-dependencies' ||
-        header === 'dev-dependencies' ||
-        /\.dependencies$/.test(header) ||
-        /\.build-dependencies$/.test(header);
+      const keyed = header.match(DEP_TABLE_KEYED);
+      inDepSection = Boolean(keyed || DEP_TABLE_PLAIN.test(header));
+      tableKey = keyed ? keyed[1] : null;
+      inlineKey = null;
+      if (tableKey) names.add(tableKey);
       continue;
     }
     if (!inDepSection) continue;
-    const eq = line.match(/^([A-Za-z0-9_-]+)\s*=/);
-    if (eq) names.add(eq[1]);
+    // `package = "x"` renames the crate: both the key and the real crate must be checked.
+    const rename = line.match(/^package\s*=\s*["']([^"']+)["']/);
+    if (rename && (tableKey || inlineKey)) {
+      names.add(rename[1]);
+      if (line.includes('}')) inlineKey = null;
+      continue;
+    }
+    if (tableKey || inlineKey) {
+      // Settings inside [dependencies.<name>] or inside an open inline table.
+      if (line.includes('}')) inlineKey = null;
+      continue;
+    }
+    const eq = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.*)$/);
+    if (!eq) continue;
+    names.add(eq[1]);
+    const rest = eq[2];
+    const inlineRename = rest.match(/package\s*=\s*["']([^"']+)["']/);
+    if (inlineRename) names.add(inlineRename[1]);
+    if (rest.includes('{') && !rest.includes('}')) inlineKey = eq[1];
   }
   return [...names].sort();
 }
 
 export function checkDependencyAllowlist(rootDir = REPO_ROOT) {
   const errors = [];
-  const banned = new Set(APPROVED_DEPS.bannedAlways);
+  const banned = new Map();
+  for (const { packages, reason } of Object.values(APPROVED_DEPS.bannedAlways)) {
+    for (const pkg of packages) banned.set(pkg, reason);
+  }
 
   const checkSet = (label, actual, allowedList) => {
     const allowed = new Set(allowedList);
     for (const pkg of actual) {
-      if (banned.has(pkg)) {
-        errors.push(`[deps-allowlist] ${label}: '${pkg}' is permanently banned (GPL-3.0 / architecture policy).`);
+      const banReason = banned.get(pkg);
+      if (banReason) {
+        errors.push(`[deps-allowlist] ${label}: '${pkg}' is permanently banned: ${banReason}`);
       } else if (!allowed.has(pkg)) {
         errors.push(
           `[deps-allowlist] ${label}: unapproved dependency '${pkg}'. Obtain explicit approval and add it to APPROVED_DEPS in scripts/check-repo-invariants.mjs.`,
@@ -376,7 +415,11 @@ export function checkRustLayerBoundaries(rootDir = REPO_ROOT) {
       errors.push(`[rust-command-layer] ${rel} contains SQL; keep commands thin and move queries to db/ or services/.`);
     }
 
-    if (/\btarget_os\s*=/.test(cleaned) || /\bjni::/.test(cleaned)) {
+    if (
+      /\btarget_os\s*=/.test(cleaned) ||
+      /\bcfg\s*\(\s*(?:mobile|desktop)\b/.test(cleaned) ||
+      /\bjni::/.test(cleaned)
+    ) {
       errors.push(`[rust-command-layer] ${rel} contains platform cfg or JNI logic; isolate platform code in platform/.`);
     }
   }
@@ -388,10 +431,15 @@ export function checkRustLayerBoundaries(rootDir = REPO_ROOT) {
     const prod = stripRustTestModules(raw);
     const cleaned = stripRustCommentsAndStrings(prod);
 
-    if (/\bformats::epub\b/.test(cleaned)) {
+    const normalized = cleaned.replace(/\s*::\s*/g, '::');
+    if (/\bformats::epub\b/.test(normalized) || /\bformats::\{[^}]*\bepub\b/.test(normalized)) {
       errors.push(`[rust-module-boundaries] ${rel} must not depend on formats::epub; dispatch through ActiveFormat / ResourceProvider.`);
     }
-    if (/\btarget_os\s*=/.test(cleaned) || /\bjni::/.test(cleaned)) {
+    if (
+      /\btarget_os\s*=/.test(cleaned) ||
+      /\bcfg\s*\(\s*(?:mobile|desktop)\b/.test(cleaned) ||
+      /\bjni::/.test(cleaned)
+    ) {
       errors.push(`[rust-module-boundaries] ${rel} must not inline platform cfg or JNI logic; move to platform/.`);
     }
     if (rel.endsWith('protocol/mod.rs')) {
@@ -407,7 +455,8 @@ export function checkRustLayerBoundaries(rootDir = REPO_ROOT) {
   const searchServicePath = path.join(rootDir, 'src-tauri', 'src', 'services', 'search_service.rs');
   if (fs.existsSync(searchServicePath)) {
     const cleaned = stripRustCommentsAndStrings(stripRustTestModules(fs.readFileSync(searchServicePath, 'utf8')));
-    if (/\bformats::epub\b/.test(cleaned)) {
+    const normalized = cleaned.replace(/\s*::\s*/g, '::');
+    if (/\bformats::epub\b/.test(normalized) || /\bformats::\{[^}]*\bepub\b/.test(normalized)) {
       errors.push('[rust-module-boundaries] src-tauri/src/services/search_service.rs must not depend on formats::epub; use SearchContentProvider.');
     }
   }
@@ -459,13 +508,14 @@ export function parseRustModels(source) {
     const attrs = m[1];
     const name = m[2];
     const body = m[3];
+    const snakeCaseRename = /#\[serde\([^)]*rename_all\s*=\s*["']snake_case["']/.test(attrs);
     const isTagged = /#\[serde\([^\]]*tag\s*=/.test(attrs);
     if (isTagged) {
       const variants = [...body.matchAll(/^\s*([A-Z]\w*)\b/gm)].map((v) => toSnakeCase(v[1]));
-      enums.push({ name, tagged: true, variants });
+      enums.push({ name, tagged: true, variants, snakeCaseRename });
     } else {
       const variants = [...body.matchAll(/^\s*([A-Z]\w*)\s*,?/gm)].map((v) => toSnakeCase(v[1]));
-      enums.push({ name, tagged: false, variants });
+      enums.push({ name, tagged: false, variants, snakeCaseRename });
     }
   }
 
@@ -615,6 +665,11 @@ export function checkIpcSync(rootDir = REPO_ROOT) {
     }
 
     for (const en of enums) {
+      if (!en.snakeCaseRename) {
+        errors.push(
+          `[ipc-model-sync] Rust serde enum '${en.name}' must declare #[serde(rename_all = "snake_case")]; the TypeScript mirror assumes snake_case wire values.`,
+        );
+      }
       const tsType = tsTypeDecls.get(en.name);
       if (!tsType) {
         errors.push(`[ipc-model-sync] Rust serde enum '${en.name}' has no TypeScript mirror in src/types/{models,ipc}.ts.`);
@@ -707,6 +762,9 @@ export function checkFrontendBoundaries(rootDir = REPO_ROOT) {
     if (/from\s+['"](?:node:fs|fs|jszip|rusqlite|redux|@reduxjs\/toolkit)['"]/.test(raw)) {
       errors.push(`[frontend-boundaries] ${rel} imports a forbidden frontend module (fs/jszip/rusqlite/redux).`);
     }
+    if (/\b(?:import|require)\s*\(\s*['"](?:node:fs(?:\/promises)?|fs|jszip|rusqlite|redux|@reduxjs\/toolkit)['"]\s*\)/.test(raw)) {
+      errors.push(`[frontend-boundaries] ${rel} dynamically loads a forbidden frontend module (fs/jszip/rusqlite/redux).`);
+    }
     if (
       rel === 'src/features/reader/TxtReader.tsx' ||
       rel === 'src/features/reader/ComicReader.tsx' ||
@@ -757,11 +815,29 @@ export function checkSecurityConfig(rootDir = REPO_ROOT) {
   for (const file of walkFiles(capDir, (f) => f.endsWith('.json'))) {
     const rel = path.relative(rootDir, file).replace(/\\/g, '/');
     const cap = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const perms = cap.permissions ?? [];
-    for (const p of perms) {
-      const permStr = typeof p === 'string' ? p : JSON.stringify(p);
+    const perms = (cap.permissions ?? []).map((p) => (typeof p === 'string' ? p : JSON.stringify(p)));
+    for (const permStr of perms) {
       if (/(?:^|["'])(?:shell:|fs:allow-write|core:window:allow-create)/.test(permStr)) {
         errors.push(`[security-config] ${rel} grants forbidden capability '${permStr}'.`);
+      }
+    }
+    const approved = APPROVED_CAPABILITIES[rel];
+    if (!approved) {
+      errors.push(
+        `[security-config] ${rel} is not an approved capability file; review it and add its exact permission set to APPROVED_CAPABILITIES in scripts/check-repo-invariants.mjs.`,
+      );
+    } else {
+      for (const permStr of perms) {
+        if (!approved.includes(permStr)) {
+          errors.push(
+            `[security-config] ${rel} grants unapproved capability '${permStr}'; the approved set is [${approved.join(', ')}].`,
+          );
+        }
+      }
+      for (const perm of approved) {
+        if (!perms.includes(perm)) {
+          errors.push(`[security-config] ${rel} is missing approved capability '${perm}'.`);
+        }
       }
     }
     if (rel.endsWith('desktop-dialog.json') && Array.isArray(cap.platforms) && cap.platforms.includes('android')) {

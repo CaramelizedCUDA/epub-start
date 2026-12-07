@@ -18,6 +18,7 @@ use super::capabilities::{
     SearchExtraction,
 };
 use super::epub::{MAX_COMPRESSION_RATIO, MAX_DECOMPRESSED_SIZE, MAX_ZIP_ENTRY_SIZE};
+use super::zip_name::{decode_entry_name, decoded_entry_name};
 use crate::source::ReadSeek;
 pub(crate) use catalog::{
     build_comic_catalog, image_mime, is_chapter_archive_path, is_image_path, normalize_comic_path,
@@ -211,7 +212,7 @@ pub fn list_zip_entries(reader: &mut dyn ReadSeek) -> Result<Vec<ListedFile>, St
         let entry = archive
             .by_index(index)
             .map_err(|_| "BOOK_PARSE_FAILED: comic archive entry cannot be read".to_string())?;
-        let name = entry.name().to_string();
+        let name = decode_entry_name(&entry);
         if name.ends_with('/') || name.ends_with('\\') {
             continue;
         }
@@ -284,15 +285,14 @@ fn read_zip_bytes(reader: &mut dyn ReadSeek, path: &str, max_size: u64) -> Resul
         let entry = archive
             .by_index(index)
             .map_err(|_| "BOOK_PARSE_FAILED: comic archive entry cannot be read".to_string())?;
-        let name = entry.name().to_string();
+        let name = decoded_entry_name(&entry);
         if name.ends_with('/') {
             continue;
         }
-        if let Ok(normalized) = normalize_comic_path(&name) {
-            if normalized == want {
-                found = Some(index);
-                break;
-            }
+        // 新解码名和 zip 自己的旧名字都要能取到，已存的页面 key 才不会失效。
+        if entry_path_matches(&name, &want) || entry_path_matches(entry.name(), &want) {
+            found = Some(index);
+            break;
         }
     }
     let Some(index) = found else {
@@ -317,6 +317,10 @@ fn read_zip_bytes(reader: &mut dyn ReadSeek, path: &str, max_size: u64) -> Resul
         ));
     }
     Ok(body)
+}
+
+fn entry_path_matches(name: &str, want: &str) -> bool {
+    matches!(normalize_comic_path(name), Ok(normalized) if normalized == want)
 }
 
 fn validate_entry_ratio(size: u64, compressed: u64, name: &str) -> Result<(), String> {
@@ -583,6 +587,7 @@ pub fn folder_identity(root: &Path) -> Result<(i64, i64), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::zip_name::test_support::zip_with_raw_names;
     use std::io::Write;
 
     fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -655,5 +660,23 @@ mod tests {
         let escaped = open_directory_file(&root, "../secret.jpg");
         assert!(escaped.is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gbk_entry_names_list_and_read_as_chinese_paths() {
+        let (gbk_name, _, _) = encoding_rs::GB18030.encode("第一话/01.jpg");
+        let bytes = zip_with_raw_names(&[(gbk_name.as_ref(), false, b"page-one")]);
+
+        let files = list_zip_entries(&mut Cursor::new(bytes.clone())).expect("list");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "第一话/01.jpg");
+
+        let catalog =
+            catalog_from_zip(&mut Cursor::new(bytes.clone()), "file", true).expect("catalog");
+        assert_eq!(catalog.pages[0].key, "第一话/01.jpg");
+
+        let page =
+            read_comic_image_from_zip(&mut Cursor::new(bytes), "第一话/01.jpg").expect("page");
+        assert_eq!(page, b"page-one");
     }
 }

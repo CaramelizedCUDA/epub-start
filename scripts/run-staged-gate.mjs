@@ -68,7 +68,11 @@ export function planGateSteps(files) {
   const touchesE2eSuite = norm.some((f) => f.startsWith("epubstart-e2e/"));
   // 依赖变化可能改变 EPUB.js 版本，harness 基线直接受影响；app 目标不进提交前门禁（耗时长，见 docs/verification/e2e-gate-handover-2026-10-14.md）
   const touchesDependencyManifest = norm.some(
-    (f) => f === "package.json" || f === "package-lock.json",
+    (f) =>
+      f === "package.json" ||
+      f === "package-lock.json" ||
+      f === "epubstart-e2e/package.json" ||
+      f === "epubstart-e2e/package-lock.json",
   );
   const touchesRust = norm.some((f) => f.startsWith("src-tauri/"));
   const touchesInvariants =

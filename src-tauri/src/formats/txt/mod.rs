@@ -10,6 +10,7 @@ use crate::formats::capabilities::{
 use crate::resource_budget::SEARCH_INDEX_HARD_LIMIT_BYTES;
 use crate::source::ReadSeek;
 
+use encoding_rs::{CoderResult, Decoder, BIG5, GB18030, SHIFT_JIS};
 use sha256::Sha256;
 
 pub const MAX_TXT_FILE_BYTES: u64 = 100 * 1024 * 1024;
@@ -395,16 +396,68 @@ impl SearchContentProvider for TxtFormatHandler {
     }
 }
 
+/// Per-stream decoder for the encodings the series search index accepts.
+enum SearchStreamDecoder {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    /// GB18030 / Big5 / Shift-JIS through `encoding_rs`, whose WHATWG semantics
+    /// match the reader's `TextDecoder(label, { fatal: false })`.
+    Legacy(Decoder),
+}
+
+fn search_stream_decoder(effective_encoding: &str) -> Result<SearchStreamDecoder, String> {
+    // BOM handling stays off: the index decodes the declared encoding byte for
+    // byte, which is what the reader's `bomLengthForEncoding` (0 for these
+    // labels) leaves in the stream. A BOM under a legacy label is untested there.
+    match effective_encoding {
+        "utf-8" => Ok(SearchStreamDecoder::Utf8),
+        "utf-16le" => Ok(SearchStreamDecoder::Utf16Le),
+        "utf-16be" => Ok(SearchStreamDecoder::Utf16Be),
+        "gb18030" => Ok(SearchStreamDecoder::Legacy(
+            GB18030.new_decoder_without_bom_handling(),
+        )),
+        "big5" => Ok(SearchStreamDecoder::Legacy(
+            BIG5.new_decoder_without_bom_handling(),
+        )),
+        "shift_jis" => Ok(SearchStreamDecoder::Legacy(
+            SHIFT_JIS.new_decoder_without_bom_handling(),
+        )),
+        other => Err(format!(
+            "FORMAT_NOT_SUPPORTED: series search indexing does not support encoding '{other}'"
+        )),
+    }
+}
+
+/// Decodes one chunk of a legacy-encoded stream. The decoder itself keeps a
+/// sequence that straddles the chunk boundary; `last` flushes a truncated tail.
+fn decode_legacy_chunk(decoder: &mut Decoder, src: &[u8], last: bool) -> Result<String, String> {
+    let mut out = String::new();
+    let needed = decoder
+        .max_utf8_buffer_length(src.len())
+        .ok_or_else(|| "BOOK_SOURCE_UNAVAILABLE: text chunk is too large to decode".to_string())?;
+    out.reserve(needed);
+    let (result, _read, _replaced) = decoder.decode_to_string(src, &mut out, last);
+    if result == CoderResult::OutputFull {
+        return Err(
+            "BOOK_SOURCE_UNAVAILABLE: legacy text decoder ran out of output space".to_string(),
+        );
+    }
+    Ok(out)
+}
+
+/// Length of `text` in UTF-16 code units: the unit the reader counts
+/// (`decoded.length`) and uses to slice JavaScript strings.
+fn utf16_len(text: &str) -> u64 {
+    text.chars().map(|ch| ch.len_utf16() as u64).sum()
+}
+
 pub fn extract_txt_search_documents_with_encoding(
     mut reader: Box<dyn ReadSeek>,
     effective_encoding: &str,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<SearchExtraction, String> {
-    if !matches!(effective_encoding, "utf-8" | "utf-16le" | "utf-16be") {
-        return Err(format!(
-            "FORMAT_NOT_SUPPORTED: series search indexing for encoding '{effective_encoding}' requires UTF-8/UTF-16"
-        ));
-    }
+    let mut stream_decoder = search_stream_decoder(effective_encoding)?;
 
     let mut extraction = SearchExtraction::default();
     let mut raw_buf = vec![0u8; STREAM_CHUNK_BYTES];
@@ -495,28 +548,32 @@ pub fn extract_txt_search_documents_with_encoding(
             }
         }
 
-        pending_bytes.extend_from_slice(slice);
-        let decoded = match effective_encoding {
-            "utf-8" => decode_utf8_streaming(&mut pending_bytes),
-            "utf-16le" => {
+        let decoded = match &mut stream_decoder {
+            SearchStreamDecoder::Utf8 => {
+                pending_bytes.extend_from_slice(slice);
+                decode_utf8_streaming(&mut pending_bytes)
+            }
+            SearchStreamDecoder::Utf16Le => {
+                pending_bytes.extend_from_slice(slice);
                 decode_utf16_streaming(&mut pending_bytes, true, &mut pending_high_surrogate)
             }
-            "utf-16be" => {
+            SearchStreamDecoder::Utf16Be => {
+                pending_bytes.extend_from_slice(slice);
                 decode_utf16_streaming(&mut pending_bytes, false, &mut pending_high_surrogate)
             }
-            _ => String::new(),
+            SearchStreamDecoder::Legacy(decoder) => decode_legacy_chunk(decoder, slice, false)?,
         };
         total_bytes_consumed += slice.len() as u64;
 
         let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
-        let added_chars = normalized.chars().count() as u64;
+        let added_chars = utf16_len(&normalized);
         seg_text.push_str(&normalized);
         total_chars += added_chars;
 
         if seg_text.len() >= SEARCH_SEGMENT_TARGET_BYTES {
             if let Some(split_pos) = seg_text.rfind('\n') {
                 let tail = seg_text[split_pos + 1..].to_string();
-                let tail_chars = tail.chars().count() as u64;
+                let tail_chars = utf16_len(&tail);
                 seg_text.truncate(split_pos);
                 let split_char_end = total_chars.saturating_sub(tail_chars);
                 flush_segment(
@@ -548,7 +605,10 @@ pub fn extract_txt_search_documents_with_encoding(
     }
 
     if !extraction.cancelled {
-        if !pending_bytes.is_empty() || pending_high_surrogate.is_some() {
+        if let SearchStreamDecoder::Legacy(decoder) = &mut stream_decoder {
+            let tail = decode_legacy_chunk(decoder, &[], true)?;
+            seg_text.push_str(&tail);
+        } else if !pending_bytes.is_empty() || pending_high_surrogate.is_some() {
             seg_text.push('\u{FFFD}');
         }
         flush_segment(
@@ -724,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn search_extraction_handles_utf8_utf16_and_honestly_rejects_legacy_encodings() {
+    fn search_extraction_handles_utf8_utf16_and_legacy_encodings() {
         let utf8 = "第一章 星空\n\n在漫长的夜晚里阅读文本。"
             .as_bytes()
             .to_vec();
@@ -741,12 +801,171 @@ mod tests {
         assert_eq!(extracted.documents[0].href, None);
         assert_eq!(extracted.documents[0].title, "第一章 星空");
 
-        let legacy_err = extract_txt_search_documents_with_encoding(
-            Box::new(Cursor::new(vec![0xC4, 0xE3, 0xBA, 0xC3])),
+        for (label, encoding, text) in [
+            (
+                "gb18030",
+                GB18030,
+                "第一章 星空\n\n在漫长的夜晚里阅读文本。",
+            ),
+            ("big5", BIG5, "第一章 星空\n\n在漫長的夜晚裡閱讀文本。"),
+            ("shift_jis", SHIFT_JIS, "第一章 星空\n\n長い夜に本を読む。"),
+        ] {
+            let (bytes, _used, had_errors) = encoding.encode(text);
+            assert!(!had_errors, "{label} sample must be fully encodable");
+            let extracted = extract_txt_search_documents_with_encoding(
+                Box::new(Cursor::new(bytes.into_owned())),
+                label,
+                &mut not_cancelled,
+            )
+            .unwrap_or_else(|error| panic!("extract {label}: {error}"));
+            assert_eq!(extracted.documents.len(), 1, "{label}");
+            let document = &extracted.documents[0];
+            assert_eq!(document.title, "第一章 星空", "{label}");
+            assert_eq!(document.body, text, "{label}");
+            assert!(document
+                .locator_payload
+                .contains(&format!("\"encoding\":\"{label}\"")));
+            assert!(document
+                .locator_payload
+                .contains(&format!("\"char_end\":{}", text.encode_utf16().count())));
+        }
+    }
+
+    #[test]
+    fn legacy_search_extraction_keeps_a_character_that_straddles_a_chunk_boundary() {
+        // The 64 KiB chunk boundary lands between the two bytes of one GBK character.
+        let mut bytes = vec![b'a'; STREAM_CHUNK_BYTES - 1];
+        bytes.extend_from_slice(&[0xC4, 0xE3]); // 你
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&[0xBA, 0xC3]); // 好
+        let mut not_cancelled = || false;
+        let extracted = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new(bytes)),
             "gb18030",
             &mut not_cancelled,
         )
-        .expect_err("gb18030 must honestly return FORMAT_NOT_SUPPORTED");
-        assert!(legacy_err.starts_with("FORMAT_NOT_SUPPORTED:"));
+        .expect("extract gb18030 across a chunk boundary");
+        // The first chunk ends on the lead byte, so the straddling character can
+        // only be completed by the second chunk and lands in the next segment.
+        assert_eq!(extracted.documents.len(), 2);
+        let first = &extracted.documents[0];
+        assert!(!first.body.contains('\u{FFFD}'));
+        assert_eq!(first.body.chars().count(), STREAM_CHUNK_BYTES - 1);
+        assert!(first.locator_payload.contains("\"char_end\":65535"));
+        let second = &extracted.documents[1];
+        assert_eq!(second.body, "你\n好");
+        assert!(second.locator_payload.contains("\"char_start\":65535"));
+        assert!(second.locator_payload.contains("\"char_end\":65538"));
+    }
+
+    #[test]
+    fn legacy_search_extraction_replaces_a_truncated_trailing_sequence() {
+        // 你好 followed by a lone GBK lead byte at EOF.
+        let mut not_cancelled = || false;
+        let extracted = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new(vec![0xC4, 0xE3, 0xBA, 0xC3, 0xD6])),
+            "gb18030",
+            &mut not_cancelled,
+        )
+        .expect("extract truncated gb18030");
+        assert_eq!(extracted.documents.len(), 1);
+        assert_eq!(extracted.documents[0].body, "你好\u{FFFD}");
+    }
+
+    #[test]
+    fn legacy_search_extraction_matches_known_byte_sequences() {
+        // Byte sequences taken from the encodings themselves rather than produced
+        // by `encoding_rs::encode`, so the expectations do not depend on the decoder.
+        for (label, bytes, expected) in [
+            ("gb18030", vec![0xC4, 0xE3, 0xBA, 0xC3], "你好"),
+            ("big5", vec![0xA7, 0x41, 0xA6, 0x6E], "你好"),
+            ("shift_jis", vec![0x93, 0xFA, 0x96, 0x7B], "日本"),
+        ] {
+            let mut not_cancelled = || false;
+            let extracted = extract_txt_search_documents_with_encoding(
+                Box::new(Cursor::new(bytes)),
+                label,
+                &mut not_cancelled,
+            )
+            .unwrap_or_else(|error| panic!("extract {label}: {error}"));
+            assert_eq!(extracted.documents.len(), 1, "{label}");
+            assert_eq!(extracted.documents[0].body, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn legacy_search_extraction_decodes_gb18030_four_byte_sequences() {
+        // The GB18030 4-byte sequence 0x95 0x32 0x82 0x36 decodes to U+20000.
+        let mut not_cancelled = || false;
+        let extracted = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new(vec![0x95, 0x32, 0x82, 0x36])),
+            "gb18030",
+            &mut not_cancelled,
+        )
+        .expect("extract gb18030 four-byte sequence");
+        assert_eq!(extracted.documents[0].body, "\u{20000}");
+        // U+20000 is one scalar value but two UTF-16 code units, and char_end is
+        // counted in the reader's unit.
+        assert!(extracted.documents[0]
+            .locator_payload
+            .contains("\"char_end\":2"));
+    }
+
+    #[test]
+    fn search_extraction_counts_utf16_units_for_utf8_astral_characters() {
+        // U+20000 is 2 UTF-16 units, so the reader's decoded.length for this text
+        // is 3 where a scalar count would say 2.
+        let mut not_cancelled = || false;
+        let extracted = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new("\u{20000}好".as_bytes().to_vec())),
+            "utf-8",
+            &mut not_cancelled,
+        )
+        .expect("extract utf8 with an astral character");
+        assert_eq!(extracted.documents.len(), 1);
+        assert_eq!(extracted.documents[0].body, "\u{20000}好");
+        assert!(extracted.documents[0]
+            .locator_payload
+            .contains("\"char_end\":3"));
+    }
+
+    #[test]
+    fn search_extraction_counts_utf16_units_across_a_segment_split() {
+        // One astral character before the newline that splits the first segment:
+        // both the head and the tail counters must use UTF-16 units.
+        let mut bytes = "\u{20000}".as_bytes().to_vec();
+        bytes.resize(bytes.len() + SEARCH_SEGMENT_TARGET_BYTES, b'a');
+        bytes.push(b'\n');
+        bytes.extend_from_slice("好".as_bytes());
+        let mut not_cancelled = || false;
+        let extracted = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new(bytes)),
+            "utf-8",
+            &mut not_cancelled,
+        )
+        .expect("extract utf8 split after an astral character");
+        assert_eq!(extracted.documents.len(), 2);
+        assert!(extracted.documents[0]
+            .locator_payload
+            .contains("\"char_end\":32771"));
+        assert_eq!(extracted.documents[1].body, "好");
+        assert!(extracted.documents[1]
+            .locator_payload
+            .contains("\"char_start\":32771"));
+        assert!(extracted.documents[1]
+            .locator_payload
+            .contains("\"char_end\":32772"));
+    }
+
+    #[test]
+    fn search_extraction_rejects_an_unsupported_encoding() {
+        let mut not_cancelled = || false;
+        let error = extract_txt_search_documents_with_encoding(
+            Box::new(Cursor::new(b"abc".to_vec())),
+            "koi8-r",
+            &mut not_cancelled,
+        )
+        .expect_err("unsupported encoding must be rejected");
+        assert!(error.starts_with("FORMAT_NOT_SUPPORTED:"));
     }
 }

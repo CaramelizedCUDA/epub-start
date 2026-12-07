@@ -11,6 +11,7 @@ use super::capabilities::{
     FormatMetadata, MetadataProvider, ResourceContent, ResourceProvider, SearchContentProvider,
     SearchDocument, SearchExtraction,
 };
+use super::zip_name::{decode_entry_name, entry_name_matches};
 use crate::source::ReadSeek;
 
 pub struct EpubFormatHandler;
@@ -841,7 +842,7 @@ pub fn read_zip_entry_by_name(
     let mut index: Option<usize> = None;
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        if entry.name().eq_ignore_ascii_case(name) {
+        if entry_name_matches(&entry, name) {
             index = Some(i);
             break;
         }
@@ -894,7 +895,7 @@ fn validate_entry_budget(entry: &zip::read::ZipFile<'_>, max_size: u64) -> Resul
     if entry.size() > max_size {
         return Err(format!(
             "entry '{}' exceeds the size limit of {} bytes",
-            entry.name(),
+            decode_entry_name(entry),
             max_size
         ));
     }
@@ -910,7 +911,7 @@ fn validate_entry_ratio(entry: &zip::read::ZipFile<'_>) -> Result<(), String> {
     if compressed == 0 || decompressed > compressed.saturating_mul(MAX_COMPRESSION_RATIO) {
         return Err(format!(
             "entry '{}' exceeds the compression ratio limit of {}:1",
-            entry.name(),
+            decode_entry_name(entry),
             MAX_COMPRESSION_RATIO
         ));
     }
@@ -955,7 +956,17 @@ fn mime_for_path(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::zip_name::test_support::zip_with_raw_names;
     use std::io::Write;
+
+    #[test]
+    fn zip_resource_budgets_are_frozen() {
+        assert_eq!(MAX_ZIP_ENTRY_SIZE, 50 * 1024 * 1024);
+        assert_eq!(MAX_CONTROL_FILE_SIZE, 2 * 1024 * 1024);
+        assert_eq!(MAX_ZIP_ENTRIES, 5000);
+        assert_eq!(MAX_DECOMPRESSED_SIZE, 2 * 1024 * 1024 * 1024);
+        assert_eq!(MAX_COMPRESSION_RATIO, 200);
+    }
 
     fn build_test_epub() -> Vec<u8> {
         let cursor = std::io::Cursor::new(Vec::new());
@@ -1284,5 +1295,38 @@ mod tests {
             mapped,
             "BOOK_RESOURCE_LIMIT_EXCEEDED: cover cache write failed because device storage is full"
         );
+    }
+
+    #[test]
+    fn epub_with_gbk_entry_names_opens_and_serves_chapters() {
+        let (gbk_opf, _, _) = encoding_rs::GB18030.encode("内容/book.opf");
+        let (gbk_chapter, _, _) = encoding_rs::GB18030.encode("内容/第一章.xhtml");
+        let container = r#"<?xml version="1.0"?><container><rootfiles><rootfile full-path="内容/book.opf"/></rootfiles></container>"#;
+        let opf = r#"<?xml version="1.0"?><package><metadata><title>GBK 书</title><creator>作者</creator><identifier>gbk-id</identifier></metadata><manifest><item id="c1" href="第一章.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let chapter = "<html><body>你好世界</body></html>";
+        let bytes = zip_with_raw_names(&[
+            (
+                b"META-INF/container.xml".as_slice(),
+                true,
+                container.as_bytes(),
+            ),
+            (gbk_opf.as_ref(), false, opf.as_bytes()),
+            (gbk_chapter.as_ref(), false, chapter.as_bytes()),
+        ]);
+
+        let metadata =
+            parse_epub_reader(std::io::Cursor::new(bytes.clone()), None).expect("metadata");
+        assert_eq!(metadata.title, "GBK 书");
+
+        let extraction = extract_search_documents(std::io::Cursor::new(bytes.clone()), || false)
+            .expect("search");
+        assert_eq!(extraction.total_documents, 1);
+        assert!(extraction.errors.is_empty(), "{:?}", extraction.errors);
+        assert!(extraction.documents[0].body.contains("你好世界"));
+
+        let mut archive = ZipArchive::new(std::io::Cursor::new(bytes)).expect("archive");
+        let body = read_zip_entry_by_name(&mut archive, "内容/第一章.xhtml", MAX_ZIP_ENTRY_SIZE)
+            .expect("chapter");
+        assert_eq!(body, chapter.as_bytes());
     }
 }

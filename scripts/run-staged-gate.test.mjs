@@ -48,3 +48,9 @@ test("改 bookshelf 子集：只跑 library 子集", () => {
 test("Windows 路径分隔符也能匹配", () => {
   assert.ok(argsOf(["epubstart-e2e\\e2e\\reader.spec.ts"]).includes("run test:e2e:harness"));
 });
+
+test("改 e2e 依赖清单：触发不变量检查", () => {
+  const steps = argsOf(["epubstart-e2e/package.json"]);
+  assert.ok(steps.includes("run check:invariants"));
+  assert.ok(steps.includes("run test:e2e:unit"));
+});

@@ -41,6 +41,7 @@ EpubStart 项目采用 GPL-3.0-only。以下组件保留各自的版权与许可
 | rust: cipher | 0.4.4 | MIT OR Apache-2.0 |
 | rust: constant_time_eq | 0.1.5 | CC0-1.0 |
 | rust: cookie | 0.18.1 | MIT OR Apache-2.0 |
+| rust: core_detect | 1.0.0 | MIT/Apache-2.0 |
 | rust: cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | rust: crc32fast | 1.5.0 | MIT OR Apache-2.0 |
 | rust: crossbeam-channel | 0.5.16 | MIT OR Apache-2.0 |
@@ -69,6 +70,7 @@ EpubStart 项目采用 GPL-3.0-only。以下组件保留各自的版权与许可
 | rust: dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | rust: dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
 | rust: embed-resource | 3.0.11 | MIT |
+| rust: encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | rust: equivalent | 1.0.2 | Apache-2.0 OR MIT |
 | rust: erased-serde | 0.4.10 | MIT OR Apache-2.0 |
 | rust: fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
@@ -125,6 +127,7 @@ EpubStart 项目采用 GPL-3.0-only。以下组件保留各自的版权与许可
 | rust: miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | rust: mio | 1.2.2 | MIT |
 | rust: muda | 0.19.3 | Apache-2.0 OR MIT |
+| rust: multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | rust: new_debug_unreachable | 1.0.6 | MIT |
 | rust: num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | rust: num-traits | 0.2.19 | MIT OR Apache-2.0 |
@@ -187,6 +190,7 @@ EpubStart 项目采用 GPL-3.0-only。以下组件保留各自的版权与许可
 | rust: sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | rust: shlex | 2.0.1 | MIT OR Apache-2.0 |
 | rust: simd-adler32 | 0.3.10 | MIT |
+| rust: simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | rust: siphasher | 1.0.3 | MIT/Apache-2.0 |
 | rust: smallvec | 1.15.2 | MIT OR Apache-2.0 |
 | rust: socket2 | 0.6.5 | MIT OR Apache-2.0 |

@@ -45,10 +45,12 @@ function validBaselineFiles() {
         },
       },
     }),
-    'src-tauri/capabilities/default.json': JSON.stringify({ permissions: ['core:default'] }),
+    'src-tauri/capabilities/default.json': JSON.stringify({
+      permissions: ['core:default', 'core:window:allow-set-fullscreen'],
+    }),
     'src-tauri/capabilities/desktop-dialog.json': JSON.stringify({
       platforms: ['linux', 'macOS', 'windows'],
-      permissions: ['dialog:default'],
+      permissions: ['dialog:default', 'dialog:allow-open'],
     }),
     'src-tauri/src/lib.rs': `
       pub fn run() {
@@ -100,21 +102,44 @@ test('real repository passes all invariants', () => {
   assert.deepEqual(runAllChecks(), []);
 });
 
-test('deps-allowlist rejects unapproved and GPL-banned dependencies', () => {
+test('deps-allowlist rejects unapproved deps and reports the licence and architecture bans separately', () => {
   const fx = makeFixture({
     ...validBaselineFiles(),
     'package.json': JSON.stringify({
-      dependencies: { react: '^18.3.1', lodash: '^4.17.21', redux: '^5.0.0' },
-      devDependencies: {},
+      dependencies: { react: '^18.3.1', lodash: '^4.17.21', redux: '^5.0.0', js7z: '^0.1.0' },
+      devDependencies: { '@reduxjs/toolkit': '^2.0.0', '7z-wasm': '^1.0.0' },
     }),
     'src-tauri/Cargo.toml': '[dependencies]\ntauri = "2"\nunrar = "0.5"\njni = "0.21"\n',
   });
   try {
     const errs = checkDependencyAllowlist(fx.dir);
-    assert.ok(errs.some((e) => e.includes("'lodash'")));
-    assert.ok(errs.some((e) => e.includes("'redux'") && e.includes('permanently banned')));
-    assert.ok(errs.some((e) => e.includes("'unrar'") && e.includes('permanently banned')));
-    assert.ok(errs.some((e) => e.includes("'jni'") && e.includes('permanently banned')));
+    assert.ok(errs.some((e) => e.includes("'lodash'") && e.includes('unapproved')));
+    // redux / @reduxjs/toolkit have no documented red line: they fail as unapproved.
+    assert.ok(errs.some((e) => e.includes("'redux'") && e.includes('unapproved')));
+    assert.ok(errs.some((e) => e.includes("'@reduxjs/toolkit'") && e.includes('unapproved')));
+    assert.ok(!errs.some((e) => e.includes('permanently banned') && e.includes('redux')));
+    for (const pkg of ['unrar', 'js7z', '7z-wasm']) {
+      assert.ok(
+        errs.some(
+          (e) =>
+            e.includes(`'${pkg}'`) &&
+            e.includes('permanently banned') &&
+            e.includes('GPL-3.0-only') &&
+            e.includes('ADR 0005'),
+        ),
+        `${pkg} must be banned by the licence red line`,
+      );
+    }
+    assert.ok(
+      errs.some(
+        (e) =>
+          e.includes("'jni'") &&
+          e.includes('permanently banned') &&
+          e.includes('must not add this package directly'),
+      ),
+      'jni must be banned by the architecture rule',
+    );
+    assert.ok(!errs.some((e) => e.includes('GPL-3.0 / architecture policy')));
   } finally {
     fx.cleanup();
   }
@@ -261,6 +286,135 @@ test('security-config catches unsafe CSP, global COOP, widened asset scope, shel
     assert.ok(errs.some((e) => e.includes('$HOME/**')));
     assert.ok(errs.some((e) => e.includes('shell:allow-execute')));
     assert.ok(errs.some((e) => e.includes('must not include android')));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('deps-allowlist catches Cargo table syntax, package renames and target tables', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src-tauri/Cargo.toml': [
+      '[dependencies]',
+      'serde = "1"',
+      'zip = { package = "unrar" }',
+      '[dependencies.jni]',
+      'version = "0.21"',
+      "[target.'cfg(windows)'.dependencies.mystery-crate]",
+      'version = "1"',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const errs = checkDependencyAllowlist(fx.dir);
+    assert.ok(errs.some((e) => e.includes("'unrar'") && e.includes('permanently banned')));
+    assert.ok(errs.some((e) => e.includes("'jni'") && e.includes('permanently banned')));
+    assert.ok(errs.some((e) => e.includes("'mystery-crate'") && e.includes('unapproved')));
+    assert.ok(!errs.some((e) => e.includes("'serde'")));
+    assert.ok(!errs.some((e) => e.includes("'zip'")));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('deps-allowlist accepts approved crates written as tables', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src-tauri/Cargo.toml': [
+      '[dependencies]',
+      'serde = "1"',
+      '[dependencies.tauri]',
+      'version = "2"',
+      "[target.'cfg(windows)'.dependencies.zip]",
+      'version = "0.6"',
+      '',
+    ].join('\n'),
+  });
+  try {
+    assert.deepEqual(checkDependencyAllowlist(fx.dir), []);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('rust-boundaries catches grouped formats::epub import and cfg(mobile)', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src-tauri/src/protocol/mod.rs': `
+      use crate::formats::{epub::parse, txt::Reader};
+      const CSP: &str = "script-src 'none'; object-src 'none'; base-uri 'none'";
+    `,
+    'src-tauri/src/commands/books.rs': `
+      #[tauri::command]
+      pub fn get_book(book_id: String) -> Result<BookSummary, String> {
+        #[cfg(mobile)]
+        let _ = book_id;
+        Err("BOOK_NOT_FOUND: missing".to_string())
+      }
+    `,
+  });
+  try {
+    const errs = checkRustLayerBoundaries(fx.dir);
+    assert.ok(errs.some((e) => e.includes('protocol/mod.rs') && e.includes('formats::epub')));
+    assert.ok(errs.some((e) => e.includes('commands/books.rs') && e.includes('platform cfg')));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('security-config catches unapproved, missing and unknown capability files', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src-tauri/capabilities/default.json': JSON.stringify({
+      permissions: ['core:default', 'fs:allow-read'],
+    }),
+    'src-tauri/capabilities/extra.json': JSON.stringify({ permissions: ['core:default'] }),
+  });
+  try {
+    const errs = checkSecurityConfig(fx.dir);
+    assert.ok(errs.some((e) => e.includes('grants unapproved capability') && e.includes('fs:allow-read')));
+    assert.ok(errs.some((e) => e.includes("is missing approved capability 'core:window:allow-set-fullscreen'")));
+    assert.ok(errs.some((e) => e.includes('extra.json') && e.includes('not an approved capability file')));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('ipc-sync catches serialized enum without serde rename_all snake_case', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src-tauri/src/db/models.rs': `
+      #[derive(Serialize, Deserialize)]
+      pub enum BookFormat { Epub, Txt }
+
+      #[derive(Serialize, Deserialize)]
+      pub struct BookSummary {
+        pub id: String,
+        pub title: String,
+      }
+    `,
+  });
+  try {
+    const errs = checkIpcSync(fx.dir);
+    assert.ok(errs.some((e) => e.includes('BookFormat') && e.includes('rename_all')));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('frontend-boundaries catches dynamic import of a forbidden module', () => {
+  const fx = makeFixture({
+    ...validBaselineFiles(),
+    'src/features/library/Bad.tsx': `
+      export async function unzip() {
+        const mod = await import('jszip');
+        return mod;
+      }
+    `,
+  });
+  try {
+    const errs = checkFrontendBoundaries(fx.dir);
+    assert.ok(errs.some((e) => e.includes('src/features/library/Bad.tsx') && e.includes('dynamically loads')));
   } finally {
     fx.cleanup();
   }
