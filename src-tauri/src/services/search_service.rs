@@ -18,6 +18,12 @@ pub const MAX_SEARCH_TASK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// accounting budget for indexed text, not a promise about SQLite page/WAL
 /// overhead; the runtime storage gate must measure the actual database too.
 pub const MAX_SEARCH_INDEX_BYTES: u64 = crate::resource_budget::SEARCH_INDEX_HARD_LIMIT_BYTES;
+/// Bumped whenever stored search documents change meaning (offsets, decoded
+/// entry names, which books are indexable). It is part of every stored
+/// fingerprint, so rows written by an older version never compare equal and
+/// the next `ensure_series_search_index` rebuilds them instead of serving
+/// stale offsets.
+const SEARCH_INDEX_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 struct SearchTaskControl {
@@ -350,10 +356,17 @@ fn build_search_fingerprint_json(
     fingerprint: &crate::source::SourceFingerprint,
     txt_meta: Option<&crate::db::models::TxtBookEncodingState>,
 ) -> Result<String, String> {
+    // Both branches must carry the version: an EPUB/CBZ index written before
+    // it existed still holds mojibake entry names, and a TXT index still holds
+    // scalar offsets.
     match txt_meta {
-        None => serde_json::to_string(fingerprint)
-            .map_err(|_| "INTERNAL_ERROR: search fingerprint encoding failed".to_string()),
+        None => serde_json::to_string(&serde_json::json!({
+            "index_version": SEARCH_INDEX_VERSION,
+            "source": fingerprint,
+        }))
+        .map_err(|_| "INTERNAL_ERROR: search fingerprint encoding failed".to_string()),
         Some(meta) => serde_json::to_string(&serde_json::json!({
+            "index_version": SEARCH_INDEX_VERSION,
             "source": fingerprint,
             "effective_encoding": meta.effective_encoding,
             "content_revision": meta.content_revision,
@@ -991,6 +1004,69 @@ mod tests {
         let db = seeded_db();
         assert!(is_ready_with_fingerprint(&db, "b1", "{}").unwrap());
         assert!(!is_ready_with_fingerprint(&db, "b1", "{\"last_modified_ts\":2}").unwrap());
+    }
+
+    #[test]
+    fn indexes_written_without_an_index_version_are_rebuilt() {
+        let fp = crate::source::SourceFingerprint {
+            source_locator: "/novel.txt".into(),
+            file_size_bytes: 1024,
+            last_modified_ts: 99,
+            head_sample: b"hello".to_vec(),
+        };
+        let meta = crate::db::models::TxtBookEncodingState {
+            book_id: "t1".into(),
+            encoding_override: "auto".into(),
+            detected_encoding: "gb18030".into(),
+            effective_encoding: "gb18030".into(),
+            content_revision: "sha256:aaa:enc:gb18030".into(),
+            updated_at: 1,
+        };
+        let current_epub = build_search_fingerprint_json(&fp, None).expect("epub fingerprint");
+        let current_txt = build_search_fingerprint_json(&fp, Some(&meta)).expect("txt fingerprint");
+        assert!(current_epub.contains("\"index_version\":2"));
+        assert!(current_txt.contains("\"index_version\":2"));
+
+        // The shapes this version replaced: a bare source fingerprint for
+        // EPUB/CBZ, and the source+encoding object for TXT.
+        let legacy_epub = serde_json::to_string(&fp).expect("legacy epub fingerprint");
+        let legacy_txt = serde_json::to_string(&serde_json::json!({
+            "source": &fp,
+            "effective_encoding": &meta.effective_encoding,
+            "content_revision": &meta.content_revision,
+        }))
+        .expect("legacy txt fingerprint");
+        assert_ne!(legacy_epub, current_epub);
+        assert_ne!(legacy_txt, current_txt);
+
+        let db = seeded_db();
+        {
+            let conn = db.lock().expect("lock db");
+            conn.execute(
+                "INSERT INTO books (id,title,authors_json,format,source_locator,source_kind,file_size_bytes,last_modified_ts,status,added_at,updated_at)
+                 VALUES ('t1','TXT 卷','[]','txt','/t1.txt','desktop_path',100,1,'available',1,1)",
+                [],
+            )
+            .expect("insert txt book");
+            conn.execute("INSERT INTO book_series VALUES ('t1','s1','',1)", [])
+                .expect("link series");
+            conn.execute(
+                "INSERT INTO search_index_state VALUES ('t1',?1,'ready',1,1,NULL,2)",
+                [&legacy_txt],
+            )
+            .expect("insert legacy txt state");
+            conn.execute(
+                "UPDATE search_index_state SET fingerprint_json=?1 WHERE book_id='b1'",
+                [&legacy_epub],
+            )
+            .expect("age epub state");
+        }
+        assert!(!is_ready_with_fingerprint(&db, "b1", &current_epub).unwrap());
+        assert!(!is_ready_with_fingerprint(&db, "t1", &current_txt).unwrap());
+
+        // A row written by this version stays ready, so the rebuild happens once.
+        persist_documents(&db, "b1", &current_epub, &SearchExtraction::default()).unwrap();
+        assert!(is_ready_with_fingerprint(&db, "b1", &current_epub).unwrap());
     }
 
     #[test]
