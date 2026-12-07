@@ -27,7 +27,7 @@ const FIXTURES = path.resolve(here, '../fixtures');
 const CDP_PORT = 9223;
 const APP_DATA = path.join(process.env.APPDATA, 'com.epubstart.reader');
 const BACKUP = APP_DATA + '.smoke-backup';
-const EVIDENCE_DIR = path.resolve(here, '../test-results');
+const EVIDENCE_DIR = path.resolve(here, '../../target/smoke');
 const args = process.argv.slice(2);
 const MANUAL_DIALOG = args.includes('--manual-dialog');
 
@@ -62,23 +62,38 @@ function prepareDataIsolation() {
 }
 
 function restoreData(parked, keepEvidence) {
-  try {
-    if (fs.existsSync(APP_DATA)) {
-      if (keepEvidence) {
-        const target = path.join(EVIDENCE_DIR, 'smoke-appdata');
+  let ok = true;
+  if (fs.existsSync(APP_DATA)) {
+    if (keepEvidence) {
+      const target = path.join(EVIDENCE_DIR, 'smoke-appdata');
+      try {
+        fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
         fs.rmSync(target, { recursive: true, force: true });
-        fs.renameSync(APP_DATA, target);
-      } else {
-        fs.rmSync(APP_DATA, { recursive: true, force: true });
+        fs.cpSync(APP_DATA, target, { recursive: true });
+        console.log('[smoke] smoke app-data evidence saved to', target);
+      } catch (error) {
+        ok = false;
+        console.error('[smoke] evidence save failed, discarding smoke profile:', error.message);
       }
     }
+    try {
+      fs.rmSync(APP_DATA, { recursive: true, force: true });
+    } catch (error) {
+      ok = false;
+      console.error('[smoke] failed to remove smoke profile:', error.message);
+    }
+  }
+  try {
     if (parked && fs.existsSync(BACKUP)) {
+      if (fs.existsSync(APP_DATA)) throw new Error('smoke profile still exists at ' + APP_DATA);
       fs.renameSync(BACKUP, APP_DATA);
       console.log('[smoke] real profile restored');
     }
   } catch (error) {
+    ok = false;
     console.error('[smoke] RESTORE FAILED, real profile is at', BACKUP, error.message);
   }
+  return ok;
 }
 
 // ---------- app lifecycle ----------
@@ -296,6 +311,7 @@ async function main() {
 
   const parked = prepareDataIsolation();
   let browser = null;
+  let restoreOk = true;
   try {
     console.log('[smoke] launching app (round 1)');
     let session = await launchApp();
@@ -320,7 +336,7 @@ async function main() {
   } finally {
     try { if (browser) await browser.close(); } catch { /* already closed */ }
     await closeAppGracefully();
-    restoreData(parked, args.includes('--keep-evidence'));
+    restoreOk = restoreData(parked, args.includes('--keep-evidence'));
     fs.rmSync(staging, { recursive: true, force: true });
   }
 
@@ -330,7 +346,7 @@ async function main() {
   const logPath = path.join(EVIDENCE_DIR, `smoke-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
   fs.writeFileSync(logPath, results.map((r) => `${r.pass ? 'PASS' : 'FAIL'}\t${r.id}\t${r.note}`).join('\n') + '\n');
   console.log('evidence:', logPath);
-  process.exitCode = results.every((r) => r.pass) ? 0 : 1;
+  process.exitCode = results.every((r) => r.pass) && restoreOk ? 0 : 1;
 }
 
 main().catch((error) => { console.error('[smoke] fatal:', error.message); process.exitCode = 2; });

@@ -175,7 +175,9 @@ async function scenario(name, fn) {
     if (session) {
       try {
         const stamp = Date.now();
-        const shotPath = path.join(HERE, '..', 'test-results', `txt-smoke-fail-${stamp}.png`);
+        const evidenceDir = path.join(HERE, '..', '..', 'target', 'txt-smoke');
+        fs.mkdirSync(evidenceDir, { recursive: true });
+        const shotPath = path.join(evidenceDir, `txt-smoke-fail-${stamp}.png`);
         await session.page.screenshot({ path: shotPath });
         const dump = await session.page.evaluate(() => document.body.innerText.slice(0, 500)).catch(() => '<eval failed>');
         console.log(`  [evidence] screenshot: ${shotPath}`);
