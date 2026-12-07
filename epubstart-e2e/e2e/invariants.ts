@@ -156,6 +156,9 @@ export function checkRoundTrip(t: Trajectory): Violation[] {
 }
 
 /** 重排锚定：设置变化之后，原来第一条可见文字必须仍在当前页里 */
+// 已知偶发（2026-12-06 记录，复核两轮全量未复现，未立项）：long-chapter「单页→双页」
+// 曾报一次 anchor-lost（重排前字符 6609，重排后页内 [6704, 8401)），触发条件未定位。
+// 若再次出现，按重排锚定回归立项，先排查 before/after 采样时序。
 export function checkAnchorPreserved(probe: AnchorProbe): Violation[] {
   const { before, after, label } = probe;
   const out: Violation[] = [];
