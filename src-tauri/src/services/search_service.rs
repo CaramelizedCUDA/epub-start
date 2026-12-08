@@ -911,6 +911,78 @@ mod tests {
     }
 
     #[test]
+    fn fts_and_like_paths_return_identical_document_sets() {
+        // 真正的 FTS/LIKE 一致性测试：同一查询词分别走 trigram MATCH 与 LIKE 子串，
+        // 命中集合必须一致。migrations.rs 里那组断言只证明迁移保全（post vs pre），
+        // 且两条路径查的不是同一个词，无法发现语义分叉。
+        let db = seeded_db();
+        let conn = db.lock().unwrap();
+        let documents: &[(&str, &str)] = &[
+            ("正文命中", "清晨的黎明信号塔在雾中若隐若现"), // 仅正文命中
+            ("第二章", "钟楼在整点敲响"),                   // 对照：不应命中任何查询
+            ("黎明信号", "完全没有"),                       // 仅标题命中
+            ("chapter one", "Hello Rust World"),            // ASCII 大小写与空格
+            ("混合", "信号。黎明时分"),                     // 跨标点子串
+            ("间插", "黎X明X信X号"),                        // 字符间插，两条路径都不应命中
+        ];
+        for (index, (title, body)) in documents.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO search_documents (book_id,locator_kind,locator_key,locator_payload,spine_index,href,title,body,cfi)
+                 VALUES ('b1','epub_spine',?1,'{}',?2,'chapter.xhtml',?3,?4,NULL)",
+                params![(index + 1).to_string(), (index + 1) as i64, title, body],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+            [],
+        )
+        .unwrap();
+
+        // 与 search_series 两个分支逐字一致的查询构造：FTS 引号短语、LIKE 转义 %+%。
+        let queries = ["黎明信号", "rust", "号。黎", "Hello Rust", "黎信号明"];
+        let mut exercised_nonempty = false;
+        for query in queries {
+            let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
+            let fts_ids: Vec<i64> = conn
+                .prepare("SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH ?1 ORDER BY rowid")
+                .unwrap()
+                .query_map([&fts_query], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let pattern = format!("%{}%", escape_like_pattern(query));
+            let like_ids: Vec<i64> = conn
+                .prepare(
+                    "SELECT id FROM search_documents
+                     WHERE title COLLATE NOCASE LIKE ?1 ESCAPE '\\'
+                        OR body COLLATE NOCASE LIKE ?1 ESCAPE '\\'
+                     ORDER BY id",
+                )
+                .unwrap()
+                .query_map([&pattern], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                fts_ids, like_ids,
+                "FTS/LIKE 命中集合分叉：query={query:?} fts={fts_ids:?} like={like_ids:?}"
+            );
+            if query == "黎明信号" {
+                assert!(
+                    fts_ids.len() >= 2,
+                    " sanity：黎明信号应至少命中正文与标题两个文档"
+                );
+                exercised_nonempty = true;
+            }
+        }
+        assert!(
+            exercised_nonempty,
+            "测试必须真正执行到非空命中，否则一致性断言是空转"
+        );
+    }
+
+    #[test]
     fn search_requires_ready_index_and_rejects_oversized_query() {
         let db = seeded_db();
         db.lock()
