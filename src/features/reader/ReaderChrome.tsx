@@ -1,7 +1,5 @@
 // 阅读展示壳只接受文字、页码与回调；EPUB 定位和翻页仍由 EpubReader 管理。
 // 工具卡浮在正文上，显隐不占用布局空间；正文的固定视口由父组件管理。
-// 卡片占位（顶卡 16+68=84px、底卡 16+136=152px）即 index.css 的 --reader-chrome-top/bottom，
-// 改卡片几何必须同步那两个变量；epubstart-e2e/e2e/chrome.spec.ts 断言零重叠。
 import { bookDisplayTitle } from '../library/bookDisplay';
 
 export type ReaderPanel = 'toc' | 'search' | 'notes' | 'settings';

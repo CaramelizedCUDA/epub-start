@@ -1008,8 +1008,8 @@ export function TxtReader({
             isPaginated ? 'overflow-x-hidden overflow-y-hidden' : 'overflow-y-auto overflow-x-hidden'
           }`}
           style={{
-            paddingTop: `calc(max(${effectiveSettings.margin_top_px}px, var(--reader-chrome-top)) + var(--reader-safe-top, env(safe-area-inset-top, 0px)))`,
-            paddingBottom: `calc(max(${effectiveSettings.margin_bottom_px}px, var(--reader-chrome-bottom)) + var(--reader-safe-bottom, env(safe-area-inset-bottom, 0px)))`,
+            paddingTop: `calc(${effectiveSettings.margin_top_px}px + var(--reader-safe-top, env(safe-area-inset-top, 0px)))`,
+            paddingBottom: `calc(${Math.max(effectiveSettings.margin_bottom_px, 48)}px + var(--reader-safe-bottom, env(safe-area-inset-bottom, 0px)))`,
             paddingLeft: `calc(${effectiveSettings.margin_left_percent}% + var(--reader-safe-left, env(safe-area-inset-left, 0px)))`,
             paddingRight: `calc(${effectiveSettings.margin_right_percent}% + var(--reader-safe-right, env(safe-area-inset-right, 0px)))`,
           }}

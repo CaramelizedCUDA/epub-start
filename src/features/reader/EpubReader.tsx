@@ -799,7 +799,7 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       >
         <div
           id="epub-reader-viewport"
-          className="absolute left-[var(--reader-safe-left,env(safe-area-inset-left,0px))] right-[var(--reader-safe-right,env(safe-area-inset-right,0px))] top-[calc(var(--reader-chrome-top)+var(--reader-safe-top,env(safe-area-inset-top,0px)))] bottom-[calc(var(--reader-chrome-bottom)+var(--reader-safe-bottom,env(safe-area-inset-bottom,0px)))] min-h-0"
+          className="absolute left-[var(--reader-safe-left,env(safe-area-inset-left,0px))] right-[var(--reader-safe-right,env(safe-area-inset-right,0px))] top-[calc(3rem+var(--reader-safe-top,env(safe-area-inset-top,0px)))] bottom-[calc(3rem+var(--reader-safe-bottom,env(safe-area-inset-bottom,0px)))] min-h-0"
         />
 
         {(isLoading || !settingsResult) && (
