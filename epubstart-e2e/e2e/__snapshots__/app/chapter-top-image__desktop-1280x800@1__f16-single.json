@@ -2,24 +2,30 @@
   "book": "chapter-top-image",
   "settings": "f16-single",
   "viewport": "1280x800@1",
-  "totalPages": 13,
+  "totalPages": 15,
   "chapters": [
     {
       "index": 0,
       "href": "ch01.xhtml",
       "textLength": 947,
-      "pageCount": 2,
+      "pageCount": 3,
       "pages": [
         [
           0,
-          346,
+          8,
           "宽图开头wi",
-          "hapter"
+          "开头wide"
         ],
         [
-          346,
+          8,
+          886,
+          "§1offs",
+          "开山重风落重"
+        ],
+        [
+          886,
           947,
-          "fracti",
+          "花短水远春落",
           "远古去去来长",
           1
         ]
@@ -81,14 +87,14 @@
         ],
         [
           614,
-          910,
+          690,
           "wide§5",
-          "远页云远秋雨"
+          "暗去书光，来"
         ],
         [
-          910,
+          690,
           1320,
-          "秋水山秋短长",
+          "短秋光重心古",
           "今云春风短。",
           1
         ]
@@ -113,7 +119,7 @@
       "index": 5,
       "href": "ch06.xhtml",
       "textLength": 215,
-      "pageCount": 3,
+      "pageCount": 4,
       "pages": [
         [
           0,
@@ -129,8 +135,14 @@
         ],
         [
           9,
-          215,
+          85,
           "wide§8",
+          "春夏水雪墨，"
+        ],
+        [
+          85,
+          215,
+          "地轻来光人来",
           "墨明古暗冬远",
           1
         ]

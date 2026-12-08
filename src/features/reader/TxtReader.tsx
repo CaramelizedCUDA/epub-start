@@ -333,6 +333,20 @@ export function TxtReader({
     }
   }, [isPaginated, bookIndex, segmentIndex, scheduleProgressSave]);
 
+  // 滚动事件不做节流会每次触发 O(可见段落) rect 测量；合并到每帧一次，
+  // 停止滚动后最后一帧仍执行，进度落库另有 PROGRESS_SAVE_THROTTLE_MS 兜底。
+  const scrollSyncRafRef = useRef<number | null>(null);
+  const handleViewportScroll = useCallback(() => {
+    if (scrollSyncRafRef.current !== null) return;
+    scrollSyncRafRef.current = window.requestAnimationFrame(() => {
+      scrollSyncRafRef.current = null;
+      syncViewportMetrics();
+    });
+  }, [syncViewportMetrics]);
+  useEffect(() => () => {
+    if (scrollSyncRafRef.current !== null) window.cancelAnimationFrame(scrollSyncRafRef.current);
+  }, []);
+
   // Load settings and notes on mount
   useEffect(() => {
     let active = true;
@@ -989,13 +1003,13 @@ export function TxtReader({
           data-txt-viewport
           onClick={handleViewportClick}
           onMouseUp={handleTextMouseUp}
-          onScroll={syncViewportMetrics}
+          onScroll={handleViewportScroll}
           className={`flex-1 ${
             isPaginated ? 'overflow-x-hidden overflow-y-hidden' : 'overflow-y-auto overflow-x-hidden'
           }`}
           style={{
-            paddingTop: `calc(${effectiveSettings.margin_top_px}px + var(--reader-safe-top, env(safe-area-inset-top, 0px)))`,
-            paddingBottom: `calc(${Math.max(effectiveSettings.margin_bottom_px, 48)}px + var(--reader-safe-bottom, env(safe-area-inset-bottom, 0px)))`,
+            paddingTop: `calc(max(${effectiveSettings.margin_top_px}px, var(--reader-chrome-top)) + var(--reader-safe-top, env(safe-area-inset-top, 0px)))`,
+            paddingBottom: `calc(max(${effectiveSettings.margin_bottom_px}px, var(--reader-chrome-bottom)) + var(--reader-safe-bottom, env(safe-area-inset-bottom, 0px)))`,
             paddingLeft: `calc(${effectiveSettings.margin_left_percent}% + var(--reader-safe-left, env(safe-area-inset-left, 0px)))`,
             paddingRight: `calc(${effectiveSettings.margin_right_percent}% + var(--reader-safe-right, env(safe-area-inset-right, 0px)))`,
           }}

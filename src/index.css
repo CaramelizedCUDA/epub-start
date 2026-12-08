@@ -14,6 +14,10 @@
     --accent: 47 116 106;
     --accent-soft: 227 237 231;
     --danger: 163 63 50;
+    /* 阅读工具卡固定占位，正文视口按它预留留白（显隐不重排正文）。
+       与 ReaderChrome 卡片几何联动：顶卡 16+68=84px、底卡 16+136=152px；改卡片尺寸必须同步这里。 */
+    --reader-chrome-top: 5.25rem;
+    --reader-chrome-bottom: 9.5rem;
   }
 
   body {
