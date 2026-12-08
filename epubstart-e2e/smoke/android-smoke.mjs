@@ -92,21 +92,43 @@ function deviceSize() {
   if (!m) throw new Error('cannot read device size');
   return { width: Number(m[1]), height: Number(m[2]) };
 }
+// 截图只是佐证材料不是行为断言本体：adb pull/screencap 偶发瞬时失败不应判红场景，
+// 重试两次仍失败则降级为告警（输出留痕），证据缺失本身不再制造假失败。
 function shot(name) {
   const remote = '/sdcard/e2e-' + name + '.png';
-  shell('screencap -p ' + remote);
   fs.mkdirSync(SHOTS, { recursive: true });
-  adb('pull', remote, path.join(SHOTS, name + '.png'));
-  shell('rm -f ' + remote);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      shell('screencap -p ' + remote);
+      adb('pull', remote, path.join(SHOTS, name + '.png'));
+      shell('rm -f ' + remote);
+      return;
+    } catch { /* 瞬时失败，重试 */ }
+  }
+  console.log('  [warn] screenshot ' + name + ' could not be captured after 3 attempts — continuing without it');
 }
-function uiDump() {
+// uiautomator dump 偶发 "null root node"（窗口切换瞬间无障碍树为空）且失败即无文件，
+// 单发必败，必须重试；同时校验产物确实是层级 XML，防止空文件下游误读。
+async function uiDump() {
   const remote = '/sdcard/e2e-ui.xml';
-  shell('uiautomator dump ' + remote);
   fs.mkdirSync(EVIDENCE, { recursive: true });
   const local = path.join(EVIDENCE, 'ui-dump.xml');
-  adb('pull', remote, local);
-  shell('rm -f ' + remote);
-  return fs.readFileSync(local, 'utf8');
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      shell('rm -f ' + remote);
+      shell('uiautomator dump ' + remote);
+      adb('pull', remote, local);
+      shell('rm -f ' + remote);
+      const xml = fs.readFileSync(local, 'utf8');
+      if (xml.includes('<hierarchy')) return xml;
+      lastError = new Error('ui dump produced no hierarchy (' + xml.length + ' bytes)');
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(1000);
+  }
+  throw lastError;
 }
 function findNode(xml, text) {
   const re = /<node[^>]*>/g;
@@ -185,6 +207,31 @@ async function ensureEmulator() {
     await sleep(2000);
   }
   throw new Error('emulator did not boot in time');
+}
+// boot_completed 之后系统还有几分钟首启/重启颠簸（dex2oat、媒体扫描、GMS），
+// loadavg 实测可达 10-28，system_server 与应用会成片 ANR，物理点击被吞。
+// 必须等负载连续回落再开跑，否则失败全是环境噪声而非应用回归。
+async function waitSystemSettled(timeoutMs = 480000) {
+  try { shell('wm dismiss-keyguard'); } catch { /* keyguard 可忽略 */ }
+  const deadline = Date.now() + timeoutMs;
+  let quietStreak = 0;
+  let lastLoad = NaN;
+  while (Date.now() < deadline) {
+    try {
+      lastLoad = parseFloat(shell('cat /proc/loadavg').trim().split(/\s+/)[0]);
+    } catch { lastLoad = NaN; }
+    if (Number.isFinite(lastLoad) && lastLoad < 3.0) {
+      quietStreak += 1;
+      if (quietStreak >= 3) {
+        console.log('[smoke] system settled (load1=' + lastLoad + ')');
+        return;
+      }
+    } else {
+      quietStreak = 0;
+    }
+    await sleep(5000);
+  }
+  console.log('[smoke] WARNING: system load did not settle in time (last load1=' + lastLoad + '), continuing anyway — failures may be environmental');
 }
 
 // ---------- 原生 CDP 客户端 ----------
@@ -385,6 +432,17 @@ async function pageIndicator(session) {
   const m = text.match(/\d+\s*\/\s*\d+/);
   return m ? m[0] : '';
 }
+// 页码指示出现说明首个 relocated 事件已落地（正文渲染基本完成），
+// 比固定 sleep 可靠：冷启大字重排时固定时长可能不够，热机又白等。
+async function waitPageIndicator(session, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ind = await pageIndicator(session).catch(() => '');
+    if (ind) return ind;
+    await sleep(400);
+  }
+  throw new Error('page indicator did not appear in time');
+}
 async function readerText(session) {
   const list = await listTargets();
   const others = list.filter((t) => t.id !== session.mainTargetId);
@@ -424,8 +482,16 @@ async function readerText(session) {
 async function openTools(session, m) {
   const back = await pageEval(session, buttonRectExpr('返回书架')).catch(() => null);
   if (back && back.width > 0 && back.height > 0) return;
-  await tapExpr(session, m, buttonRectExpr('阅读工具'), '阅读工具');
-  await waitRect(session, buttonRectExpr('返回书架'), '返回书架', 8000);
+  // 模拟器合成 tap 存在间歇性事件丢失（实测约 1/5，与系统负载无关，成功展开都在
+  // 25ms 内——是二值丢失不是处理慢），单次长等待既慢又救不回来；短超时加重试更稳。
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await tapExpr(session, m, buttonRectExpr('阅读工具'), '阅读工具');
+    try {
+      await waitRect(session, buttonRectExpr('返回书架'), '返回书架', 2000);
+      return;
+    } catch { /* 本次点击丢失，重试 */ }
+  }
+  await waitRect(session, buttonRectExpr('返回书架'), '返回书架', 4000);
 }
 async function openBook(session, m) {
   await tapExpr(session, m, cardButtonRectExpr(BOOK_TITLE), 'card button');
@@ -450,7 +516,7 @@ async function findInPicker(name, timeoutMs = 60000) {
   const tried = { roots: false, downloads: false };
   let lastXml = '';
   while (Date.now() < deadline) {
-    const xml = uiDump();
+    const xml = await uiDump();
     lastXml = xml;
     const hit = findExactNode(xml, [name]) || findNode(xml, name);
     if (hit) return hit;
@@ -512,7 +578,8 @@ async function s2SafImport(session, m) {
 
 async function s3OpenAndRender(session, m) {
   await openBook(session, m);
-  await sleep(4000);
+  await waitPageIndicator(session);
+  await sleep(1000);
   const r = await readerText(session);
   if (!r.text || r.text.trim().length < 20) throw new Error('reader text did not render (via ' + r.via + ')');
   shot('04-reader');
@@ -579,7 +646,8 @@ async function s7ColdRestart(expect) {
   await waitAppReady(session);
   const m = await metrics(session);
   await openBook(session, m);
-  await sleep(4500);
+  await waitPageIndicator(session);
+  await sleep(1000);
   const r = await readerText(session);
   const text = r.text.trim();
   await openTools(session, m);
@@ -601,8 +669,15 @@ async function main() {
   }
 
   fs.mkdirSync(EVIDENCE, { recursive: true });
+  // 上轮残留截图会冒充本轮证据（曾把两天前的 08-after-restart 当新结果读），开跑前清掉。
+  if (fs.existsSync(SHOTS)) {
+    for (const stale of fs.readdirSync(SHOTS).filter((f) => f.endsWith('.png'))) {
+      fs.rmSync(path.join(SHOTS, stale), { force: true });
+    }
+  }
   const startedEmulator = await ensureEmulator();
   console.log('[smoke] emulator ready: ' + SERIAL + (startedEmulator ? ' (started by this run)' : ' (reused)'));
+  await waitSystemSettled();
 
   console.log('[smoke] installing profile APK');
   adb('install', '-r', APK);
@@ -656,7 +731,8 @@ async function main() {
     try { session.cdp.close(); } catch { /* already closed */ }
     try { adb('forward', '--remove', 'tcp:' + CDP_PORT); } catch { /* not forwarded */ }
     try { shell('am force-stop ' + PACKAGE); } catch { /* already stopped */ }
-    try { shell('rm -f /sdcard/Download/' + BOOK_FILE); } catch { /* nothing to clean */ }
+    // fixture 源文件留设备上：开跑时的 rm 已保证下一轮确定性，留着则书架里的书
+    // 在跑完后仍可打开，便于人工续查；SAF 书签指向被删文件会让书变「已移动」。
     if (startedEmulator && !KEEP_EMULATOR) {
       try { adb('emu', 'kill'); } catch { /* emulator already gone */ }
       await sleep(3000);
