@@ -44,9 +44,11 @@ function sdkTool(envName, ...segments) {
 }
 const ADB = sdkTool('ANDROID_ADB', 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
 const EMULATOR = sdkTool('ANDROID_EMULATOR', 'emulator', process.platform === 'win32' ? 'emulator.exe' : 'emulator');
-const SERIAL = process.env.ANDROID_SERIAL ?? 'emulator-5570';
+let SERIAL = process.env.ANDROID_SERIAL ?? 'emulator-5570';
 const AVD = process.env.ANDROID_AVD ?? 'EpubStart-E2E';
-const AVD_HOME = process.env.ANDROID_AVD_HOME ?? path.join(ROOT, 'target', 'avd-e2e');
+// 不用标准变量 ANDROID_AVD_HOME 做覆盖：它在很多机器上是指向其它 AVD 集合的全局配置，
+// 会静默遮蔽项目本地 AVD，spawn 出来的模拟器立即退出，只留下误导性的 boot 超时。
+const AVD_HOME = process.env.EPUBSTART_AVD_HOME ?? path.join(ROOT, 'target', 'avd-e2e');
 const APK = process.env.ANDROID_PROFILE_APK ?? path.join(ROOT, 'src-tauri', 'gen', 'android', 'app', 'build', 'outputs', 'apk', 'x86_64', 'profile', 'app-x86_64-profile.apk');
 const PACKAGE = 'com.epubstart.reader.profile';
 const ACTIVITY = PACKAGE + '/com.epubstart.reader.MainActivity';
@@ -184,13 +186,59 @@ function currentFocus() {
 }
 
 // ---------- emulator ----------
-function emulatorOnline() {
+function onlineEmulatorSerials() {
   const out = execFileSync(ADB, ['devices'], { encoding: 'utf8' });
-  return new RegExp('^' + SERIAL + '\\s+device', 'm').test(out);
+  return [...out.matchAll(/^(emulator-\d+)\s+device/gm)].map((m) => m[1]);
+}
+function emulatorOnline() {
+  return onlineEmulatorSerials().includes(SERIAL);
+}
+function avdNameOf(serial) {
+  try {
+    return execFileSync(ADB, ['-s', serial, 'emu', 'avd', 'name'], { encoding: 'utf8', timeout: 5000 }).split('\n')[0].trim();
+  } catch {
+    return '';
+  }
+}
+// 手工启动的模拟器端口不固定，而同一 AVD 同时只能有一个实例，按 avd name 认领
+// 任意序列号的在线实例是安全的；ANDROID_SERIAL 显式指定时保持精确匹配语义。
+function adoptRunningEmulator() {
+  if (process.env.ANDROID_SERIAL) return emulatorOnline();
+  for (const serial of onlineEmulatorSerials()) {
+    if (avdNameOf(serial) === AVD) {
+      if (serial !== SERIAL) {
+        console.log('[smoke] adopting running emulator ' + serial + ' (avd ' + AVD + ')');
+        SERIAL = serial;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+function freeEmulatorPort() {
+  const out = execFileSync(ADB, ['devices'], { encoding: 'utf8' });
+  const used = new Set([...out.matchAll(/^(emulator-\d+)\s/gm)].map((m) => Number(m[1].replace('emulator-', ''))));
+  for (let port = 5570; port < 5600; port += 2) {
+    if (!used.has(port)) return port;
+  }
+  return 5570;
+}
+function avdLockHint() {
+  try {
+    const locks = fs.readdirSync(path.join(AVD_HOME, AVD + '.avd')).filter((f) => f.endsWith('.lock'));
+    if (locks.length === 0) return '';
+    return '（' + AVD + '.avd 下存在锁文件 ' + locks.slice(0, 2).join('、') + '，另一实例很可能正在占用，关闭后重试）';
+  } catch {
+    return '';
+  }
 }
 async function ensureEmulator() {
-  if (emulatorOnline()) return false;
-  const port = SERIAL.replace('emulator-', '');
+  if (adoptRunningEmulator()) return false;
+  if (!fs.existsSync(path.join(AVD_HOME, AVD + '.ini'))) {
+    throw new Error('AVD ' + AVD + ' 不存在于 ' + AVD_HOME + '（先用 avdmanager 创建，或设 EPUBSTART_AVD_HOME 指向它所在目录）');
+  }
+  const port = process.env.ANDROID_SERIAL ? SERIAL.replace('emulator-', '') : String(freeEmulatorPort());
+  SERIAL = 'emulator-' + port;
   const child = spawn(EMULATOR, ['-avd', AVD, '-port', port, '-no-snapshot', '-no-audio', '-no-boot-anim', '-no-window'], {
     env: { ...process.env, ANDROID_AVD_HOME: AVD_HOME },
     detached: true,
@@ -206,7 +254,7 @@ async function ensureEmulator() {
     }
     await sleep(2000);
   }
-  throw new Error('emulator did not boot in time');
+  throw new Error('emulator did not boot in time ' + avdLockHint());
 }
 // boot_completed 之后系统还有几分钟首启/重启颠簸（dex2oat、媒体扫描、GMS），
 // loadavg 实测可达 10-28，system_server 与应用会成片 ANR，物理点击被吞。
@@ -493,6 +541,20 @@ async function openTools(session, m) {
   }
   await waitRect(session, buttonRectExpr('返回书架'), '返回书架', 4000);
 }
+// 「设置」点击同样受合成 tap 丢失影响，误触还可能把工具卡重新关上，
+// 所以每轮重试先确保卡片展开，再点设置并以滑块出现为成功判据。返回滑块矩形。
+async function openSettingsPanel(session, m) {
+  const existing = await pageEval(session, sliderRectExpr()).catch(() => null);
+  if (existing && existing.width > 0) return existing;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await openTools(session, m);
+    await tapExpr(session, m, buttonRectExpr('设置'), '设置');
+    try {
+      return await waitRect(session, sliderRectExpr(), '字号滑块', 2000);
+    } catch { /* 点击丢失或误收卡片，重试 */ }
+  }
+  return waitRect(session, sliderRectExpr(), '字号滑块', 4000);
+}
 async function openBook(session, m) {
   await tapExpr(session, m, cardButtonRectExpr(BOOK_TITLE), 'card button');
   await waitRect(session, dialogButtonRectExpr(), '开始阅读/继续阅读', 15000);
@@ -608,9 +670,7 @@ async function s4PageTurn(session, m) {
 }
 
 async function s5Reflow(session, m) {
-  await openTools(session, m);
-  await tapExpr(session, m, buttonRectExpr('设置'), '设置');
-  const r = await waitRect(session, sliderRectExpr(), '字号滑块', 10000);
+  const r = await openSettingsPanel(session, m);
   const before = Number(await pageEval(session, sliderValueExpr()));
   const frac = before >= 24 ? 0.15 : 0.85;
   tap((r.x + r.width * frac) * m.scaleX, (r.y + r.height / 2) * m.scaleY);
@@ -650,8 +710,7 @@ async function s7ColdRestart(expect) {
   await sleep(1000);
   const r = await readerText(session);
   const text = r.text.trim();
-  await openTools(session, m);
-  await tapExpr(session, m, buttonRectExpr('设置'), '设置');
+  await openSettingsPanel(session, m);
   const persisted = Number(await pageEval(session, sliderValueExpr()));
   if (persisted !== expect.fontAfter) throw new Error('font size not persisted: expected ' + expect.fontAfter + ', got ' + persisted);
   shot('08-after-restart');
