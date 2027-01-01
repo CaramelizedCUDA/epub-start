@@ -77,6 +77,33 @@ const redGreenSpecs = [
     mutate: () => 'false',
     assertionText: 'ERR_ASSERTION',
   },
+  {
+    label: 'highlight mark re-registration',
+    suite: 'reader',
+    file: 'features/reader/engine/highlights.ts',
+    testName: 'renderHighlight clears the previous mark, then registers the note with its class and light-theme styles',
+    pattern: /rendition\.annotations\.remove\(note\.cfi_range, 'highlight'\);/g,
+    mutate: () => '/* defect injected: previous mark kept */',
+    assertionText: 'ERR_ASSERTION',
+  },
+  {
+    label: 'highlight dark theme styles',
+    suite: 'reader',
+    file: 'features/reader/engine/highlights.ts',
+    testName: 'renderHighlight uses dark-theme styles, falls back to light styles and skips a note without a range',
+    pattern: /if \(theme === 'dark'\) \{/g,
+    mutate: () => 'if (false) {',
+    assertionText: 'ERR_ASSERTION',
+  },
+  {
+    label: 'highlight removal',
+    suite: 'reader',
+    file: 'features/reader/engine/highlights.ts',
+    testName: 'removeHighlight removes only the highlight mark of the given range',
+    pattern: /rendition\.annotations\.remove\(cfiRange, 'highlight'\);/g,
+    mutate: () => '/* defect injected: removal skipped */',
+    assertionText: 'ERR_ASSERTION',
+  },
 ];
 
 const mockTauriSource = `
@@ -278,23 +305,6 @@ export function waitForRenditionReady(..._args: any[]): Promise<void> { return P
 export function toggleWindowFullscreen(..._args: any[]): Promise<boolean> { return Promise.resolve(false); }
 `;
 
-const mockReaderHighlightsSource = `
-export type SelectionInfo = any;
-export type HighlightMarkClick = any;
-export function renderHighlight(
-  _rendition: any,
-  _note: any,
-  _theme: any,
-  _onMarkClick: (click: HighlightMarkClick) => void,
-): void {}
-export function removeHighlight(_rendition: any, _cfiRange: string): void {}
-export function installHighlightEngine(..._args: any[]): () => void { return () => {}; }
-export function clearActiveSelection(): void {}
-export function isPointOnHighlightMark(..._args: any[]): boolean { return false; }
-export const HIGHLIGHT_CLASS = 'reader-highlight';
-export const HIGHLIGHT_NOTE_ATTR = 'data-note-id';
-`;
-
 const mockEpubJsRuntime = `
 let factory = () => {
   throw new Error('reader test did not configure the epubjs factory');
@@ -307,6 +317,10 @@ function ePub(options) {
 ePub.setFactory = (nextFactory) => {
   factory = nextFactory;
 };
+
+// The bare 'epubjs' specifier stays a double so the suite owns the book factory;
+// the real CFI parser comes from the installed package through a deep path.
+ePub.EpubCFI = require('epubjs/lib/epubcfi').default;
 
 module.exports = ePub;
 `;
@@ -328,6 +342,7 @@ export interface Rendition {
   on: (event: string, handler: (...args: unknown[]) => void) => void;
   off: (event: string, handler: (...args: unknown[]) => void) => void;
   getContents: () => Content[];
+  annotations: Annotations;
   destroy: () => void;
   display: (target?: string) => Promise<unknown>;
   next: () => Promise<unknown> | void;
@@ -337,6 +352,25 @@ export interface Rendition {
 export interface Content {
   document: Document;
   window: Window;
+  range: (cfi: string) => Range | null;
+}
+
+// Members the production highlight engine reads from EPUB.js annotations.
+export interface Annotations {
+  highlight: (
+    cfiRange: string,
+    data: Record<string, unknown>,
+    callback: (event: unknown) => void,
+    className: string,
+    styles: object,
+  ) => void;
+  remove: (cfiRange: string, type: string) => void;
+}
+
+export declare class EpubCFI {
+  constructor(cfiFromString: string);
+  collapse(toStart?: boolean): void;
+  toString(): string;
 }
 
 export interface Book {
@@ -479,10 +513,6 @@ async function prepareBuild(buildRoot, suites) {
       mockReaderEngineSource,
     );
     await writeFile(
-      path.join(sourceRoot, 'features', 'reader', 'engine', 'highlights.ts'),
-      mockReaderHighlightsSource,
-    );
-    await writeFile(
       path.join(buildRoot, 'node_modules', 'epubjs', 'package.json'),
       mockEpubJsPackage,
     );
@@ -496,6 +526,7 @@ async function prepareBuild(buildRoot, suites) {
     );
     // Exercise production adapters and the effect body, not copies of their logic.
     const readerSources = [
+      'features/reader/engine/highlights.ts',
       'features/reader/engine/lifecycle.ts',
       'features/reader/engine/search.ts',
       'features/reader/engine/navigation.ts',

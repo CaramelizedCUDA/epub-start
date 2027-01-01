@@ -2,6 +2,7 @@
 // Opaque location tokens below are deliberately NOT real CFIs or recovery evidence.
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { JSDOM } = require('jsdom');
 const { test, afterEach } = require('node:test');
 const root = process.env.FRONTEND_TEST_BUILD_DIR;
 if (!root) throw new Error('Run through scripts/test-frontend.mjs --reader');
@@ -40,13 +41,28 @@ const settings = (flow = 'paginated') => ({ theme: 'light', font_family: 'publis
 const note = (id = 'A-note', book = 'A') => ({ id, book_id: book, cfi_start: 'opaque-start', cfi_end: 'opaque-end',
   cfi_range: 'opaque-range', selected_text: 'text', content: '', color: '#f59e0b', created_at: 1, updated_at: 1 });
 class Rendition {
-  constructor() { this.handlers = new Map(); this.displayCalls = []; this.destroyCalls = 0; }
+  constructor() {
+    this.handlers = new Map(); this.displayCalls = []; this.destroyCalls = 0;
+    this.contents = []; this.annotationCalls = [];
+    // Records what the real highlight engine asks EPUB.js annotations to do.
+    const calls = this.annotationCalls;
+    this.annotations = {
+      remove: (cfiRange, type) => { calls.push({ method: 'remove', cfiRange, type }); },
+      highlight: (cfiRange, data, onClick, className, styles) => {
+        calls.push({ method: 'highlight', cfiRange, data, onClick, className, styles });
+      },
+    };
+  }
   on(name, fn) { this.handlers.set(name, fn); }
   off(name, fn) { if (this.handlers.get(name) === fn) this.handlers.delete(name); }
+  getContents() { return this.contents; }
   display(value) { this.displayCalls.push(value); return Promise.resolve(); }
   destroy() { this.destroyCalls += 1; }
   relocate(cfi) { this.handlers.get('relocated')?.({ start: { cfi, href: 'chapter.xhtml', displayed: { page: 2, total: 8 } } }); }
 }
+const annotationLog = (rendition) => rendition.annotationCalls.map((call) => (
+  call.method === 'remove' ? `remove ${call.cfiRange} ${call.type}` : `highlight ${call.cfiRange}`
+));
 class Book {
   constructor(id = 'A', bodies = ['needle']) {
     this.id = id; this.ready = Promise.resolve(); this.destroyCalls = 0; this.renditions = []; this.reads = [];
@@ -336,6 +352,8 @@ test('an in-flight notes list cannot erase a newly created note in the same book
   await open(); const listing = store.getState().loadNotes(); await store.getState().addNote(note());
   reading.resolve([]); await listing;
   assert.deepEqual(store.getState().notes.map((entry) => entry.id), ['A-note']);
+  // The new note went through the real engine, not a stub.
+  assert.deepEqual(annotationLog(store.getState().rendition), ['remove opaque-range highlight', 'highlight opaque-range']);
 });
 
 test('the newest notes list wins within the same reader session', async () => {
@@ -347,14 +365,211 @@ test('the newest notes list wins within the same reader session', async () => {
 });
 
 test('editing a highlight range removes the old range before rendering the replacement', async () => {
-  books(new Book()); const events = [];
-  highlights.removeHighlight = (_rendition, range) => events.push(['remove', range]);
-  highlights.renderHighlight = (_rendition, item) => events.push(['render', item.cfi_range]);
+  const a = new Book(); books(a);
   ipc.setReaderIpc({ updateNote: async () => ({ ...note(), cfi_range: 'opaque-new-range' }) });
   await open(); store.setState({ notes: [note()] }); await store.getState().editNote(note());
-  assert.deepEqual(events, [['remove', 'opaque-range'], ['render', 'opaque-new-range']]);
+  // Real engine: the store removes the old range, then renderHighlight clears
+  // and re-registers the replacement range on the same rendition.
+  assert.deepEqual(annotationLog(a.renditions[0]), [
+    'remove opaque-range highlight',
+    'remove opaque-new-range highlight',
+    'highlight opaque-new-range',
+  ]);
+  assert.deepEqual(a.renditions[0].annotationCalls[2].data, { note_id: 'A-note' });
 });
 
+
+// ── Real highlight engine: src/features/reader/engine/highlights.ts ─────────
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const FRAME_RECT = { left: 100, top: 50, right: 900, bottom: 650, width: 800, height: 600 };
+const MARK_RECT = { left: 10, top: 20, right: 60, bottom: 40, width: 50, height: 20 };
+
+function readerFrame(body = '<p id="para">alpha beta gamma</p>') {
+  const host = new JSDOM('<!doctype html><html><body><div id="epub-reader-viewport"></div></body></html>', { pretendToBeVisual: true });
+  const frame = host.window.document.createElement('iframe');
+  // jsdom performs no layout, so the frame offset is supplied as fixed geometry.
+  frame.getBoundingClientRect = () => FRAME_RECT;
+  host.window.document.getElementById('epub-reader-viewport').appendChild(frame);
+  frame.contentDocument.body.innerHTML = body;
+  return { host, frame, window: frame.contentWindow, document: frame.contentDocument };
+}
+
+function withReaderHost(host, run) {
+  const saved = {
+    window: global.window,
+    MutationObserver: global.MutationObserver,
+    requestAnimationFrame: global.requestAnimationFrame,
+    cancelAnimationFrame: global.cancelAnimationFrame,
+  };
+  global.window = host.window;
+  global.MutationObserver = host.window.MutationObserver;
+  global.requestAnimationFrame = (callback) => host.window.requestAnimationFrame(callback);
+  global.cancelAnimationFrame = (handle) => host.window.cancelAnimationFrame(handle);
+  try {
+    return run();
+  } finally {
+    global.window = saved.window;
+    global.MutationObserver = saved.MutationObserver;
+    global.requestAnimationFrame = saved.requestAnimationFrame;
+    global.cancelAnimationFrame = saved.cancelAnimationFrame;
+  }
+}
+
+function highlightMark(document, noteId, bounds) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const mark = document.createElementNS(SVG_NS, 'g');
+  mark.setAttribute('data-note-id', noteId);
+  const shape = document.createElementNS(SVG_NS, 'rect');
+  for (const element of [mark, shape]) element.getBoundingClientRect = () => bounds;
+  mark.appendChild(shape);
+  svg.appendChild(mark);
+  document.body.appendChild(svg);
+  return { mark, shape };
+}
+
+function engineCallbacks(events) {
+  return {
+    onSelect: (selection) => events.push(['select', selection]),
+    onMarkClick: () => {},
+    onSelectionCleared: () => events.push(['cleared']),
+    onDocumentInteraction: () => events.push(['interaction']),
+  };
+}
+
+test('renderHighlight clears the previous mark, then registers the note with its class and light-theme styles', () => {
+  const rendition = new Rendition();
+  highlights.renderHighlight(rendition, note(), 'light', () => {});
+  assert.deepEqual(annotationLog(rendition), ['remove opaque-range highlight', 'highlight opaque-range']);
+  const registered = rendition.annotationCalls[1];
+  assert.deepEqual(registered.data, { note_id: 'A-note' });
+  assert.equal(registered.className, 'reader-highlight');
+  assert.deepEqual(registered.styles, { fill: '#f59e0b', 'fill-opacity': '0.35', 'mix-blend-mode': 'multiply' });
+  assert.equal(typeof registered.onClick, 'function');
+});
+
+test('renderHighlight uses dark-theme styles, falls back to light styles and skips a note without a range', () => {
+  const rendition = new Rendition();
+  highlights.renderHighlight(rendition, note(), 'dark', () => {});
+  highlights.renderHighlight(rendition, note(), null, () => {});
+  highlights.renderHighlight(rendition, { ...note(), cfi_range: '' }, 'dark', () => {});
+  assert.deepEqual(annotationLog(rendition), [
+    'remove opaque-range highlight', 'highlight opaque-range',
+    'remove opaque-range highlight', 'highlight opaque-range',
+  ]);
+  assert.deepEqual(rendition.annotationCalls[1].styles, { fill: '#f59e0b', 'fill-opacity': '0.3', 'mix-blend-mode': 'screen' });
+  assert.deepEqual(rendition.annotationCalls[3].styles, { fill: '#f59e0b', 'fill-opacity': '0.35', 'mix-blend-mode': 'multiply' });
+});
+
+test('removeHighlight removes only the highlight mark of the given range', () => {
+  const rendition = new Rendition();
+  highlights.removeHighlight(rendition, 'opaque-other-range');
+  assert.deepEqual(rendition.annotationCalls, [{ method: 'remove', cfiRange: 'opaque-other-range', type: 'highlight' }]);
+});
+
+test('a mark click reports its note and a point under the mark inside the reader frame', () => {
+  const fixture = readerFrame();
+  try {
+    const { mark } = highlightMark(fixture.document, 'A-note', MARK_RECT);
+    const rendition = new Rendition();
+    const clicks = [];
+    highlights.renderHighlight(rendition, note(), 'light', (click) => clicks.push(click));
+    const onClick = rendition.annotationCalls[1].onClick;
+    // EPUB.js hands the mark's click event to the registered callback.
+    const clickOnMark = new fixture.window.MouseEvent('click', { bubbles: true });
+    mark.dispatchEvent(clickOnMark);
+    onClick(clickOnMark);
+    onClick(new fixture.window.MouseEvent('click', { clientX: 40, clientY: 80 }));
+    assert.deepEqual(clicks, [
+      { noteId: 'A-note', point: { x: 135, y: 96 } },
+      { noteId: 'A-note', point: { x: 40, y: 86 } },
+    ]);
+  } finally {
+    fixture.host.window.close();
+  }
+});
+
+test('only rects inside a note mark count as highlight hits for page-turn hit testing', () => {
+  const fixture = readerFrame();
+  try {
+    highlightMark(fixture.document, 'A-note', MARK_RECT);
+    const stray = fixture.document.createElementNS(SVG_NS, 'rect');
+    stray.getBoundingClientRect = () => ({ left: 200, top: 20, right: 250, bottom: 40, width: 50, height: 20 });
+    fixture.document.body.appendChild(stray);
+    assert.equal(highlights.isPointOnHighlightMark(fixture.document, 10, 20), true, 'top-left corner of a mark rect');
+    assert.equal(highlights.isPointOnHighlightMark(fixture.document, 60, 40), true, 'bottom-right corner of a mark rect');
+    assert.equal(highlights.isPointOnHighlightMark(fixture.document, 9, 30), false, 'left of the mark');
+    assert.equal(highlights.isPointOnHighlightMark(fixture.document, 30, 41), false, 'below the mark');
+    assert.equal(highlights.isPointOnHighlightMark(fixture.document, 220, 30), false, 'a rect outside every mark');
+  } finally {
+    fixture.host.window.close();
+  }
+});
+
+test('a selected range reports its CFIs, text and menu point, and the selection stays clearable', () => {
+  const fixture = readerFrame();
+  const rendition = new Rendition();
+  const events = [];
+  let dispose;
+  try {
+    const text = fixture.document.getElementById('para').firstChild;
+    const range = fixture.document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 11);
+    // jsdom ranges have no layout; the last client rect is the menu anchor.
+    range.getClientRects = () => [{ left: 10, top: 4, right: 70, bottom: 20 }, { left: 10, top: 24, right: 40, bottom: 40 }];
+    const selection = fixture.window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const contents = { document: fixture.document, window: fixture.window, range: () => range };
+    rendition.contents = [contents];
+    dispose = withReaderHost(fixture.host, () => highlights.installHighlightEngine(rendition, engineCallbacks(events)));
+    rendition.handlers.get('selected')('epubcfi(/6/2!/4/2,1:0,1:11)', contents);
+    assert.deepEqual(events, [['select', {
+      cfiRange: 'epubcfi(/6/2!/4/2,1:0,1:11)',
+      cfiStart: 'epubcfi(/6/2!/4/2/1:0)',
+      cfiEnd: 'epubcfi(/6/2!/4/2/1:11)',
+      selectedText: 'alpha beta ',
+      point: { x: 110, y: 96 },
+    }]]);
+    highlights.clearActiveSelection();
+    assert.equal(fixture.window.getSelection().rangeCount, 0, 'the menu action clears the iframe selection');
+  } finally {
+    dispose?.();
+    fixture.host.window.close();
+  }
+});
+
+test('engine listeners follow the current views, ignore note marks and stop after dispose', () => {
+  const first = readerFrame();
+  const second = readerFrame();
+  const rendition = new Rendition();
+  const events = [];
+  let dispose;
+  try {
+    const contentsOf = (fixture) => ({ document: fixture.document, window: fixture.window, range: () => null });
+    const press = (fixture, target = fixture.document.body) => target.dispatchEvent(new fixture.window.MouseEvent('pointerdown', { bubbles: true }));
+    rendition.contents = [contentsOf(first)];
+    dispose = withReaderHost(first.host, () => highlights.installHighlightEngine(rendition, engineCallbacks(events)));
+    first.document.dispatchEvent(new first.window.Event('selectionchange'));
+    press(first);
+    rendition.handlers.get('rendered')(null, { contents: contentsOf(second) });
+    rendition.handlers.get('relocated')();
+    const { shape } = highlightMark(second.document, 'A-note', MARK_RECT);
+    press(second);
+    press(second, shape);
+    assert.deepEqual(events, [['cleared'], ['interaction'], ['interaction']]);
+    dispose();
+    assert.equal(rendition.handlers.size, 0, 'dispose unsubscribes the rendition events');
+    press(first);
+    press(second);
+    second.document.dispatchEvent(new second.window.Event('selectionchange'));
+    assert.deepEqual(events, [['cleared'], ['interaction'], ['interaction']], 'disposed listeners stay silent');
+  } finally {
+    dispose?.();
+    first.host.window.close();
+    second.host.window.close();
+  }
+});
 
 test('flow replacement stays loading until its first display completes', async () => {
   const a = new Book(); books(a); await open();

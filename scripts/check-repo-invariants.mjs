@@ -26,6 +26,7 @@ export const APPROVED_DEPS = {
     '@types/react-dom',
     '@vitejs/plugin-react',
     'autoprefixer',
+    'jsdom',
     'postcss',
     'tailwindcss',
     'typescript',
