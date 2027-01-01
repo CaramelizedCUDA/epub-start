@@ -21,8 +21,11 @@ export default defineConfig({
   },
   // harness / mock 目标自带静态服务；app 目标启动项目的 Vite 开发服务器（DEV 钩子只在开发构建挂出）。
   // 允许复用已在运行的服务。书资源由 adapter 的 page.route 提供，不需要额外服务。
+  // app-real 的 Vite 与应用进程由 scripts/e2e-app-real.mjs 统一启动和收尾，这里不配置 webServer。
   webServer:
-    target === "app"
-      ? { command: "npm --prefix .. run dev", url: "http://127.0.0.1:1420", reuseExistingServer: true }
-      : { command: "node scripts/serve.mjs 4173", url: "http://127.0.0.1:4173/package.json", reuseExistingServer: true },
+    target === "app-real"
+      ? undefined
+      : target === "app"
+        ? { command: "npm --prefix .. run dev", url: "http://127.0.0.1:1420", reuseExistingServer: true }
+        : { command: "node scripts/serve.mjs 4173", url: "http://127.0.0.1:4173/package.json", reuseExistingServer: true },
 });

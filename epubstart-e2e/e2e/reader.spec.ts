@@ -1,14 +1,14 @@
 // 阅读器回归：走书 + 不变量 + 快照 + 重排锚定。
 // 本文件是草稿：在真实应用上跑通之前，需要先按 adapter.ts 里的 TODO(adapt) 接好钩子。
 
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures.ts";
 import { applySettings, openFixture, resizeViewport, TARGET } from "./adapter.ts";
 import {
   checkAll,
   checkAnchorPreserved,
   formatViolations,
 } from "./invariants.ts";
-import { matrix, REFLOW_STEPS, SETTINGS } from "./matrix.ts";
+import { matrix, REFLOW_STEPS, SETTINGS, VIEWPORTS } from "./matrix.ts";
 import { summaryJson } from "./summary.ts";
 import { advance, installWalker, readAnchor, readCurrent, readFontStatus, walkBook } from "./walk.ts";
 import { signature } from "./types.ts";
@@ -19,6 +19,7 @@ import { readUnhandledIpcCommands } from "./app/tauri-mock.ts";
 const KNOWN: Record<string, string[]> = {};
 
 const M = matrix();
+const DESKTOP_VP = VIEWPORTS[0]!;
 
 test.afterEach(async ({ page }) => {
   if (TARGET !== "app") return;
@@ -34,7 +35,7 @@ for (const vp of M.viewports) {
       for (const st of M.settings) {
         test(`走书不变量 ${fx.id} / ${st.id}`, async ({ page }, testInfo) => {
           await installWalker(page);
-          await openFixture(page, fx.file);
+          await openFixture(page, fx.file, vp);
           await applySettings(page, st);
 
           if (TARGET !== "mock") {
@@ -78,7 +79,7 @@ test.describe("重排锚定", () => {
     for (const step of REFLOW_STEPS) {
       test(`${fx.id}：${step.label}`, async ({ page }) => {
         await installWalker(page);
-        await openFixture(page, fx.file);
+        await openFixture(page, fx.file, DESKTOP_VP);
         await applySettings(page, SETTINGS[0]!);
 
         await advance(page, 7); // 走到靠中间的位置，避开书首书尾
@@ -94,7 +95,7 @@ test.describe("重排锚定", () => {
 
     test(`${fx.id}：窗口缩放`, async ({ page }) => {
       await installWalker(page);
-      await openFixture(page, fx.file);
+      await openFixture(page, fx.file, DESKTOP_VP);
       await applySettings(page, SETTINGS[0]!);
 
       await advance(page, 7);
@@ -125,7 +126,7 @@ test.describe("点击区", () => {
   for (const c of cases) {
     test(c.name, async ({ page }) => {
       await installWalker(page);
-      await openFixture(page, "long-chapter.epub");
+      await openFixture(page, "long-chapter.epub", DESKTOP_VP);
       await applySettings(page, SETTINGS[0]!);
       await advance(page, 3);
       const before = signature(await readCurrent(page));

@@ -14,6 +14,7 @@
     "test:e2e:update": "node scripts/e2e.mjs harness --update-snapshots",
     "test": "npm run typecheck && npm run test:static:self && npm run test:static -- --root ../src && npm run test:unit && npm run selftest",
     "test:e2e:app": "node scripts/e2e.mjs app",
+    "test:e2e:app-real": "node scripts/e2e-app-real.mjs",
     "test:e2e:mock": "node scripts/e2e.mjs mock"
   },
   "devDependencies": {

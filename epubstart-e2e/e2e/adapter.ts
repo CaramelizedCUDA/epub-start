@@ -1,6 +1,7 @@
-// 被测目标的适配层。三种目标：
+// 被测目标的适配层。四种目标：
 //   E2E_TARGET=harness（默认）  纯 EPUB.js 基线页，见 e2e/harness/。没有 EpubStart 的任何补丁。
-//   E2E_TARGET=app             EpubStart 本体。下面标了 TODO(adapt) 的地方需要按你的实际 UI/钩子改。
+//   E2E_TARGET=app             EpubStart 本体（浏览器 + Tauri mock）。下面标了 TODO(adapt) 的地方需要按你的实际 UI/钩子改。
+//   E2E_TARGET=app-real        EpubStart 本体在真实 Rust 后端（Tauri debug 应用）下运行，经 connectOverCDP 接管 WebView2。
 //   E2E_TARGET=mock            不依赖 EPUB.js 的模拟 rendition（e2e/selftest/）。只用来验证“测试框架本身”
 //                              （矩阵、走书、快照、Playwright 配置）是通的，它的结果不代表任何真实阅读器的行为。
 //
@@ -9,21 +10,130 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
-import type { SettingsCase } from "./types.ts";
+import type { CDPSession, Page } from "@playwright/test";
+import type { SettingsCase, ViewportCase } from "./types.ts";
 import { installTauriMock } from "./app/tauri-mock.ts";
 // @ts-ignore 无类型声明的 .mjs
 import { readBookEntry } from "./app/book-entries.mjs";
 
-export const TARGET = (process.env.E2E_TARGET ?? "harness") as "harness" | "app" | "mock";
+export const TARGET = (process.env.E2E_TARGET ?? "harness") as "harness" | "app" | "app-real" | "mock";
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// app 目标：项目的 Vite 开发服务器（vite.config.ts 的 1420 端口）
+// app / app-real 目标：项目的 Vite 开发服务器（vite.config.ts 的 1420 端口）
 export function baseUrl(): string {
+  if (TARGET === "app-real") return process.env.E2E_BASE_URL ?? "http://localhost:1420";
   return process.env.E2E_BASE_URL ?? (TARGET === "app" ? "http://127.0.0.1:1420" : "http://127.0.0.1:4173");
 }
 
-export async function openFixture(page: Page, file: string): Promise<void> {
+// app-real 目标：页面跑在真实应用的 WebView2 里，由启动脚本传入 CDP 端口。
+// Playwright 的 test.use 视口选项只对 Playwright 自建的 context 生效，接管已有页面时不会应用，
+// 所以视口与 DPR 必须走裸 CDP 仿真。
+const REAL_FIXTURE_TITLES: Record<string, string> = {
+  "long-chapter": "Long Chapter",
+  "short-chapters": "Short Chapters",
+  "chapter-top-image": "Chapter Top Image",
+  "cjk-mixed": "CJK Mixed",
+};
+
+const cdpSessions = new WeakMap<Page, CDPSession>();
+const emulatedDpr = new WeakMap<Page, number>();
+
+async function cdpSession(page: Page): Promise<CDPSession> {
+  let session = cdpSessions.get(page);
+  if (!session) {
+    session = await page.context().newCDPSession(page);
+    cdpSessions.set(page, session);
+  }
+  return session;
+}
+
+export async function emulateViewport(
+  page: Page,
+  viewport: Pick<ViewportCase, "width" | "height" | "dpr">,
+): Promise<void> {
+  if (TARGET !== "app-real") return;
+  const session = await cdpSession(page);
+  await session.send("Emulation.setDeviceMetricsOverride", {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.dpr,
+    mobile: false,
+  });
+  emulatedDpr.set(page, viewport.dpr);
+  // 只等视口尺寸已应用；排版稳定由走书器的 settle 负责。
+  await page.waitForFunction(
+    ([width, height]) => window.innerWidth === width && window.innerHeight === height,
+    [viewport.width, viewport.height] as const,
+  );
+}
+
+async function ensureRealFixturesImported(page: Page): Promise<void> {
+  const fixtures = Object.entries(REAL_FIXTURE_TITLES).map(([id, title]) => ({
+    id,
+    title,
+    path: path.join(ROOT, "fixtures", `${id}.epub`),
+  }));
+  const statuses = await page.evaluate(async (items) => {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    if (!internals) throw new Error("__TAURI_INTERNALS__ 不存在：app-real 需要运行在 Tauri 应用里");
+    const existing = (await internals.invoke("list_books")) as { title: string }[];
+    const known = new Set(existing.map((book) => book.title));
+    for (const item of items) {
+      if (known.has(item.title)) continue;
+      const book = (await internals.invoke("import_book", {
+        source: { source_locator: item.path, source_kind: "desktop_path" },
+      })) as { title?: string };
+      known.add(book.title ?? item.title);
+    }
+    return items.map((item) => ({ title: item.title, imported: known.has(item.title) }));
+  }, fixtures);
+  const missing = statuses.filter((item) => !item.imported).map((item) => item.title);
+  if (missing.length) throw new Error(`app-real 夹具导入后仍不在书架：${missing.join(", ")}`);
+}
+
+async function openAppReal(
+  page: Page,
+  file: string,
+  viewport?: Pick<ViewportCase, "width" | "height" | "dpr">,
+): Promise<void> {
+  const id = path.basename(file, ".epub");
+  const title = REAL_FIXTURE_TITLES[id];
+  if (!title) throw new Error(`app-real 没有登记夹具 ${id} 的真实书名`);
+  if (viewport) await emulateViewport(page, viewport);
+
+  // 真实后端的书由 Rust 端导入并持久化；先确保 4 本夹具都在书架上，再进入带开发钩子的页面。
+  if (!page.url().startsWith(baseUrl())) {
+    await page.goto(`${baseUrl()}/`);
+  }
+  await ensureRealFixturesImported(page);
+  await page.goto(`${baseUrl()}/?e2e=1`);
+  await page.locator(".library-book-card").first().waitFor();
+
+  const card = page.locator(".library-book-card", { hasText: title }).first();
+  if ((await card.count()) === 0) throw new Error(`书架上找不到《${title}》`);
+  // 卡片点击先打开书籍操作面板，再点“开始阅读”才进入阅读器
+  await card.locator("button").first().click();
+  await page.getByRole("button", { name: "开始阅读", exact: true }).click();
+  await page.waitForFunction(() => {
+    const hook = (
+      window as unknown as {
+        __EPUBSTART_E2E__?: { rendition?: { getContents?: () => unknown[] } };
+      }
+    ).__EPUBSTART_E2E__;
+    const opening = (document.body.innerText || "").includes("正在打开");
+    return !opening && Boolean(hook?.rendition?.getContents?.().length);
+  });
+}
+
+export async function openFixture(
+  page: Page,
+  file: string,
+  viewport?: Pick<ViewportCase, "width" | "height" | "dpr">,
+): Promise<void> {
   if (TARGET === "mock") {
     // 模拟页不读 epub，而是直接拿生成器导出的章节 HTML（只支持内置 fixture，不支持 regression/ 里的书）
     // @ts-ignore 无类型声明的 .mjs
@@ -37,6 +147,10 @@ export async function openFixture(page: Page, file: string): Promise<void> {
   if (TARGET === "harness") {
     await page.goto(`${baseUrl()}/e2e/harness/index.html`);
     await page.evaluate((f) => (window as any).__harness.open(`/fixtures/${f}`), file);
+    return;
+  }
+  if (TARGET === "app-real") {
+    await openAppReal(page, file, viewport);
     return;
   }
   // EpubStart 本体：浏览器里跑 Vite 开发服务器。Tauri IPC 由 tauri-mock 模拟（书架只有这一本书），
@@ -86,7 +200,11 @@ export async function applySettings(page: Page, s: SettingsCase): Promise<void> 
   );
 }
 
-/** 窗口缩放：交给 Playwright，让应用自己的 resize 监听去触发重排 */
+/** 窗口缩放：交给应用的 resize 监听去触发重排（app-real 用裸 CDP 仿真，保持当前 DPR） */
 export async function resizeViewport(page: Page, width: number, height: number): Promise<void> {
+  if (TARGET === "app-real") {
+    await emulateViewport(page, { width, height, dpr: emulatedDpr.get(page) ?? 1 });
+    return;
+  }
   await page.setViewportSize({ width, height });
 }

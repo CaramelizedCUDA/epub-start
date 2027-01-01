@@ -20,6 +20,7 @@
     "test:e2e:unit": "npm --prefix epubstart-e2e test",
     "test:e2e:harness": "npm --prefix epubstart-e2e run fixtures && node epubstart-e2e/scripts/e2e.mjs harness",
     "test:e2e:app": "npm --prefix epubstart-e2e run fixtures && node epubstart-e2e/scripts/e2e.mjs app",
+    "test:e2e:app-real": "npm --prefix epubstart-e2e run fixtures && npm --prefix epubstart-e2e run test:e2e:app-real",
     "audit:android-release": "node scripts/audit-android-release.mjs",
     "audit:unwrap": "node scripts/audit-unwrap.mjs",
     "audit:check": "node scripts/audit-unwrap.mjs --check",

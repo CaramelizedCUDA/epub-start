@@ -28,6 +28,15 @@ use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+// 仅 debug 构建读取 EPUBSTART_DATA_DIR：E2E 把应用数据目录指到工作区内，便于每轮清空。
+// release 构建不包含这段逻辑，始终使用平台默认的 app data 目录。
+#[cfg(debug_assertions)]
+fn debug_data_dir_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("EPUBSTART_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[allow(clippy::expect_used)]
 pub fn run() {
@@ -38,6 +47,15 @@ pub fn run() {
     builder
         .plugin(platform::init())
         .setup(|app| {
+            #[cfg(debug_assertions)]
+            let app_data_dir = match debug_data_dir_override() {
+                Some(dir) => dir,
+                None => app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| format!("failed to resolve app data dir: {}", e))?,
+            };
+            #[cfg(not(debug_assertions))]
             let app_data_dir = app
                 .path()
                 .app_data_dir()
