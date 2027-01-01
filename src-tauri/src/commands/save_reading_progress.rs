@@ -1,4 +1,6 @@
-use crate::commands::AppState;
+use std::sync::Arc;
+
+use crate::commands::{run_blocking, AppState};
 use crate::db::models::ReadingProgress;
 use crate::services;
 
@@ -10,11 +12,13 @@ use crate::services;
 /// idempotent. Validation, timestamps and the post-upsert re-query live
 /// in services::save_reading_progress.
 #[tauri::command]
-pub fn save_reading_progress(
-    state: tauri::State<AppState>,
+pub async fn save_reading_progress(
+    state: tauri::State<'_, AppState>,
     book_id: String,
     location_cfi: String,
     progression: f64,
 ) -> Result<ReadingProgress, String> {
-    services::save_reading_progress(&state.db, book_id, location_cfi, progression)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::save_reading_progress(&db, book_id, location_cfi, progression))
+        .await
 }

@@ -1,4 +1,6 @@
-use crate::commands::AppState;
+use std::sync::Arc;
+
+use crate::commands::{run_blocking, AppState};
 use crate::db::models::{
     BookReadingSettings, BookReadingSettingsInput, ReadingSettings, ReadingSettingsInput,
     ReadingSettingsResult,
@@ -6,40 +8,45 @@ use crate::db::models::{
 use crate::services;
 
 #[tauri::command]
-pub fn get_reading_settings(
-    state: tauri::State<AppState>,
+pub async fn get_reading_settings(
+    state: tauri::State<'_, AppState>,
     book_id: String,
 ) -> Result<ReadingSettingsResult, String> {
-    services::get_reading_settings(&state.db, &book_id)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::get_reading_settings(&db, &book_id)).await
 }
 
 #[tauri::command]
-pub fn get_global_reading_settings(
-    state: tauri::State<AppState>,
+pub async fn get_global_reading_settings(
+    state: tauri::State<'_, AppState>,
 ) -> Result<ReadingSettings, String> {
-    services::get_global_reading_settings(&state.db)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::get_global_reading_settings(&db)).await
 }
 
 #[tauri::command]
-pub fn save_global_reading_settings(
-    state: tauri::State<AppState>,
+pub async fn save_global_reading_settings(
+    state: tauri::State<'_, AppState>,
     settings: ReadingSettingsInput,
 ) -> Result<ReadingSettings, String> {
-    services::save_global_reading_settings(&state.db, settings)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::save_global_reading_settings(&db, settings)).await
 }
 
 #[tauri::command]
-pub fn save_book_reading_settings(
-    state: tauri::State<AppState>,
+pub async fn save_book_reading_settings(
+    state: tauri::State<'_, AppState>,
     settings: BookReadingSettingsInput,
 ) -> Result<BookReadingSettings, String> {
-    services::save_book_reading_settings(&state.db, settings)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::save_book_reading_settings(&db, settings)).await
 }
 
 #[tauri::command]
-pub fn clear_book_reading_settings(
-    state: tauri::State<AppState>,
+pub async fn clear_book_reading_settings(
+    state: tauri::State<'_, AppState>,
     book_id: String,
 ) -> Result<(), String> {
-    services::clear_book_reading_settings(&state.db, &book_id)
+    let db = Arc::clone(&state.db);
+    run_blocking(move || services::clear_book_reading_settings(&db, &book_id)).await
 }

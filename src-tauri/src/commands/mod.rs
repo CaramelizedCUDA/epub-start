@@ -28,3 +28,17 @@ pub struct AppState {
     pub search_tasks: crate::services::SearchTaskRegistry,
     pub import_inspections: crate::services::ImportInspectionRegistry,
 }
+
+/// Runs a blocking command body on Tauri's blocking thread pool so SQLite and
+/// file I/O never execute on the main thread or occupy a Tokio worker thread.
+/// Locks are acquired and released entirely inside `task`; none are held across
+/// the await. Joining only fails if the blocking task panics.
+pub(crate) async fn run_blocking<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| "INTERNAL_ERROR: background command task failed".to_string())?
+}

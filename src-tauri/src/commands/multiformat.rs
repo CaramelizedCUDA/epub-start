@@ -1,6 +1,8 @@
-use tauri::{AppHandle, State};
+use std::sync::Arc;
 
-use crate::commands::AppState;
+use tauri::{AppHandle, Manager};
+
+use crate::commands::{run_blocking, AppState};
 use crate::db::models::{
     CommitImportResult, ImportCandidateSelection, ImportInspectionResult, ReadingProgress,
     SelectedSource, TxtBookEncodingState,
@@ -19,66 +21,78 @@ pub async fn select_comic_folder(app: AppHandle) -> Result<Vec<SelectedSource>, 
 }
 
 #[tauri::command]
-pub fn get_comic_outline(
+pub async fn get_comic_outline(
     app: AppHandle,
-    state: State<'_, AppState>,
     book_id: String,
 ) -> Result<crate::db::models::ComicOutline, String> {
-    services::comic_outline(&app, state.db.as_ref(), &book_id)
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        services::comic_outline(&app, &state.db, &book_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_comic_reading_preferences(
+pub async fn set_comic_reading_preferences(
     app: AppHandle,
-    state: State<'_, AppState>,
     book_id: String,
     reading_direction: String,
     page_layout: String,
 ) -> Result<crate::db::models::ComicOutline, String> {
-    services::set_comic_reading_preferences(
-        &app,
-        state.db.as_ref(),
-        &book_id,
-        &reading_direction,
-        &page_layout,
-    )
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        services::set_comic_reading_preferences(
+            &app,
+            &state.db,
+            &book_id,
+            &reading_direction,
+            &page_layout,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn inspect_import_sources(
+pub async fn inspect_import_sources(
     app: AppHandle,
-    state: State<'_, AppState>,
     sources: Vec<SelectedSource>,
 ) -> Result<ImportInspectionResult, String> {
-    services::inspect_import_sources(
-        &app,
-        &state.source_manager,
-        &state.import_inspections,
-        sources,
-    )
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        services::inspect_import_sources(
+            &app,
+            &state.source_manager,
+            &state.import_inspections,
+            sources,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn commit_import_candidates(
+pub async fn commit_import_candidates(
     app: AppHandle,
-    state: State<'_, AppState>,
     inspection_id: String,
     selections: Vec<ImportCandidateSelection>,
 ) -> Result<CommitImportResult, String> {
-    services::commit_import_candidates(
-        &app,
-        state.db.as_ref(),
-        &state.cover_cache,
-        &state.source_manager,
-        &state.import_inspections,
-        &inspection_id,
-        selections,
-    )
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        services::commit_import_candidates(
+            &app,
+            &state.db,
+            &state.cover_cache,
+            &state.source_manager,
+            &state.import_inspections,
+            &inspection_id,
+            selections,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_reading_location(
-    state: State<'_, AppState>,
+pub async fn save_reading_location(
+    state: tauri::State<'_, AppState>,
     book_id: String,
     location_kind: String,
     location_version: i64,
@@ -86,29 +100,36 @@ pub fn save_reading_location(
     content_revision: Option<String>,
     progression: f64,
 ) -> Result<ReadingProgress, String> {
-    services::save_reading_location(
-        state.db.as_ref(),
-        book_id,
-        location_kind,
-        location_version,
-        location_payload,
-        content_revision,
-        progression,
-    )
+    let db = Arc::clone(&state.db);
+    run_blocking(move || {
+        services::save_reading_location(
+            &db,
+            book_id,
+            location_kind,
+            location_version,
+            location_payload,
+            content_revision,
+            progression,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_txt_book_encoding(
+pub async fn set_txt_book_encoding(
     app: AppHandle,
-    state: State<'_, AppState>,
     book_id: String,
     encoding_override: String,
 ) -> Result<TxtBookEncodingState, String> {
-    services::set_txt_book_encoding(
-        &app,
-        state.db.as_ref(),
-        &state.source_manager,
-        &book_id,
-        &encoding_override,
-    )
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        services::set_txt_book_encoding(
+            &app,
+            &state.db,
+            &state.source_manager,
+            &book_id,
+            &encoding_override,
+        )
+    })
+    .await
 }
