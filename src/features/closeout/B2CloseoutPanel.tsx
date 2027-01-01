@@ -31,13 +31,17 @@ export function B2CloseoutPanel() {
   useEffect(() => {
     if (!seriesId) return undefined;
     let disposed = false;
+    let latestRequest = 0;
 
     const refreshStatus = async () => {
+      const requestId = ++latestRequest;
       try {
         const next = await getSearchIndexStatus({ seriesId });
-        if (!disposed) setStatus(next);
+        if (!disposed && requestId === latestRequest) setStatus(next);
       } catch (cause) {
-        if (!disposed) setError(cause instanceof Error ? cause.message : String(cause));
+        if (!disposed && requestId === latestRequest) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
       }
     };
 

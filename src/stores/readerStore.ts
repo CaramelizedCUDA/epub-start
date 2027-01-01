@@ -13,12 +13,11 @@ import { create } from 'zustand';
 import type { Book, Rendition, TocItem } from 'epubjs';
 import {
   createNote as createNoteIpc,
-  deleteNote as deleteNoteIpc,
   getReadingProgress,
   listNotes,
   saveReadingProgress,
-  updateNote as updateNoteIpc,
 } from '../lib/tauri';
+import { deleteNoteInOrder, updateNoteInOrder } from '../features/reader/noteMutationQueue';
 import type {
   CreateNoteInput,
   Note,
@@ -759,7 +758,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
   editNote: async (input) => {
     const sessionId = readerSession;
     const previous = get().notes.find((note) => note.id === input.id);
-    const note = await updateNoteIpc({ note: input });
+    const note = await updateNoteInOrder({ note: input });
     if (sessionId !== readerSession || get().bookId !== note.book_id) return note;
     ++notesRevision;
     set((state) => ({
@@ -781,7 +780,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     const sessionId = readerSession;
     const { bookId, notes } = get();
     const existing = notes.find((note) => note.id === noteId);
-    await deleteNoteIpc(noteId);
+    await deleteNoteInOrder(noteId);
     if (sessionId !== readerSession || get().bookId !== bookId) return;
     ++notesRevision;
     const rendition = get().rendition;

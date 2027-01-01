@@ -6,15 +6,12 @@ import type { CSSProperties } from 'react';
 import {
   clearBookReadingSettings,
   createNote,
-  deleteNote,
   getReadingProgress,
   getReadingSettings,
   listNotes,
   saveBookReadingSettings,
   saveGlobalReadingSettings,
-  saveReadingLocation,
   setTxtBookEncoding,
-  updateNote,
 } from '../../lib/tauri';
 import type {
   Note,
@@ -33,6 +30,8 @@ import { NotesPanel } from './NotesPanel';
 import { NoteEditorModal, NoteMenu, SelectionMenu } from './AnnotationMenu';
 import { useReadingActivity } from './useReadingActivity';
 import { queueSettingsWrite } from './settingsPersistence';
+import { saveReadingLocationInOrder } from './readingLocationQueue';
+import { deleteNoteInOrder, updateNoteInOrder } from './noteMutationQueue';
 import {
   buildParagraphHighlightRuns,
   buildTxtAnchor,
@@ -165,7 +164,7 @@ export function TxtReader({
   const searchAbortRef = useRef<AbortController | null>(null);
   const pendingLocalCharRef = useRef<number | null>(null);
   const pendingJumpToLastPageRef = useRef(false);
-  const latestSaveArgsRef = useRef<Parameters<typeof saveReadingLocation>[0] | null>(null);
+  const latestSaveArgsRef = useRef<Parameters<typeof saveReadingLocationInOrder>[0] | null>(null);
 
   // Reading activity timer (shares exact B4 visibility contract with EpubReader)
   useReadingActivity({ bookId, isReady: !isLoading && !error });
@@ -255,18 +254,20 @@ export function TxtReader({
   }, [notes, currentSegment, segmentText.length, encodingState.content_revision]);
 
   // Flush any queued progress save immediately
-  const flushProgressSave = useCallback(() => {
+  const flushProgressSave = useCallback((): Promise<void> => {
     if (progressTimerRef.current) {
       clearTimeout(progressTimerRef.current);
       progressTimerRef.current = null;
     }
     const pending = latestSaveArgsRef.current;
-    if (pending) {
-      latestSaveArgsRef.current = null;
-      void saveReadingLocation(pending).catch((err: unknown) => {
+    if (!pending) return Promise.resolve();
+    latestSaveArgsRef.current = null;
+    return saveReadingLocationInOrder(pending).then(
+      () => undefined,
+      (err: unknown) => {
         console.error('Failed to save TXT location:', err);
-      });
-    }
+      },
+    );
   }, []);
 
   const scheduleProgressSave = useCallback(
@@ -291,7 +292,7 @@ export function TxtReader({
       };
       if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
       progressTimerRef.current = setTimeout(() => {
-        flushProgressSave();
+        void flushProgressSave();
       }, PROGRESS_SAVE_THROTTLE_MS);
     },
     [bookId, bookIndex, currentSegment, segmentText, currentChapterIndex, encodingState, flushProgressSave],
@@ -450,11 +451,13 @@ export function TxtReader({
 
   // Flush progress on pagehide / unmount
   useEffect(() => {
-    const onHide = () => flushProgressSave();
+    const onHide = () => {
+      void flushProgressSave();
+    };
     window.addEventListener('pagehide', onHide);
     return () => {
       window.removeEventListener('pagehide', onHide);
-      flushProgressSave();
+      void flushProgressSave();
       if (settingsDebounceRef.current) clearTimeout(settingsDebounceRef.current);
       searchAbortRef.current?.abort();
     };
@@ -572,7 +575,7 @@ export function TxtReader({
   }, [bookIndex, isPaginated, segmentIndex, loadSegment, syncViewportMetrics]);
 
   const handleClose = useCallback(() => {
-    flushProgressSave();
+    void flushProgressSave();
     onClose();
   }, [flushProgressSave, onClose]);
 
@@ -690,10 +693,10 @@ export function TxtReader({
   const handleEncodingChange = useCallback(
     async (override: TxtEncodingOverride) => {
       if (switchingEncoding) return;
-      flushProgressSave();
       setSwitchingEncoding(true);
       setSettingsError(null);
       try {
+        await flushProgressSave();
         const updated = await setTxtBookEncoding({ bookId, encodingOverride: override });
         setEncodingState(updated);
       } catch (err: unknown) {
@@ -826,7 +829,7 @@ export function TxtReader({
     setNotesError(null);
     setIsSavingNote(true);
     try {
-      const updated = await updateNote({
+      const updated = await updateNoteInOrder({
         note: {
           id: note.id,
           anchor_kind: note.anchor_kind ?? 'txt_range',
@@ -854,7 +857,7 @@ export function TxtReader({
     setNotesError(null);
     setIsSavingNote(true);
     try {
-      await deleteNote(noteId);
+      await deleteNoteInOrder(noteId);
       setNotes((prev) => prev.filter((item) => item.id !== noteId));
       setClickedNote(null);
       setEditorDraft(null);

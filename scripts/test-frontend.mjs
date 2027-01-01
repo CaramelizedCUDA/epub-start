@@ -20,6 +20,7 @@ const readerTests = new Map([['reader', [
   'readerStore.test.cjs',
   'reader-closeout.test.cjs',
   'readingActivity-closeout.test.cjs',
+  'readingLocationQueue.test.cjs',
   'reader-helpers.test.cjs', 'seriesSearch-closeout.test.cjs',
   'pageTurn.test.cjs',
   'pagination.test.cjs',
@@ -194,6 +195,14 @@ import type {
 
 type ProgressArgs = { bookId: string };
 type SaveProgressArgs = { bookId: string; locationCfi: string; progression: number };
+type SaveLocationArgs = {
+  bookId: string;
+  locationKind: string;
+  locationVersion: number;
+  locationPayload: string;
+  contentRevision?: string | null;
+  progression: number;
+};
 type BeginActivityArgs = { bookId: string; utcOffsetMinutes: number };
 type ObserveActivityArgs = {
   sessionId: string; sequence: number; activityState: ReadingActivityState; utcOffsetMinutes: number;
@@ -206,6 +215,7 @@ type ReaderIpc = {
   cancelSearchIndex: (args: { taskId: string }) => Promise<void>;
   getReadingProgress: (args: ProgressArgs) => Promise<ReadingProgress | null>;
   saveReadingProgress: (args: SaveProgressArgs) => Promise<ReadingProgress>;
+  saveReadingLocation: (args: SaveLocationArgs) => Promise<ReadingProgress>;
   listNotes: (args: ProgressArgs) => Promise<Note[]>;
   createNote: (args: { note: CreateNoteInput }) => Promise<Note>;
   updateNote: (args: { note: UpdateNoteInput }) => Promise<Note>;
@@ -224,6 +234,12 @@ const defaults: ReaderIpc = {
   saveReadingProgress: async ({ bookId, locationCfi, progression }) => ({
     book_id: bookId,
     location_cfi: locationCfi,
+    progression,
+    updated_at: 0,
+  }),
+  saveReadingLocation: async ({ bookId, progression }) => ({
+    book_id: bookId,
+    location_cfi: null,
     progression,
     updated_at: 0,
   }),
@@ -261,6 +277,10 @@ export function getReadingProgress(args: ProgressArgs): Promise<ReadingProgress 
 
 export function saveReadingProgress(args: SaveProgressArgs): Promise<ReadingProgress> {
   return handlers.saveReadingProgress(args);
+}
+
+export function saveReadingLocation(args: SaveLocationArgs): Promise<ReadingProgress> {
+  return handlers.saveReadingLocation(args);
 }
 
 export function listNotes(args: ProgressArgs): Promise<Note[]> {
@@ -534,6 +554,9 @@ async function prepareBuild(buildRoot, suites) {
       'features/reader/engine/imageInteractions.ts',
       'features/reader/engine/pagination.ts',
       'features/reader/settingsPersistence.ts',
+      'features/reader/readingLocationQueue.ts',
+      'features/reader/noteMutationQueue.ts',
+      'lib/keyedSerialQueue.ts',
       'features/reader/useReadingActivity.ts',
       'features/reader/txt/txtEngine.ts',
       'features/reader/txt/txtStreamLoader.ts',

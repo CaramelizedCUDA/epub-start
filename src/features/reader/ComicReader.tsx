@@ -1,7 +1,9 @@
 // 漫画阅读器：一页一张图，不经过 EPUB / TXT 的重排分页。
 // 点左右两侧翻页；从右向左时左右对调。也可以改成上下滚动。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getComicOutline, getReadingProgress, saveReadingLocation, setComicReadingPreferences } from '../../lib/tauri';
+import { getComicOutline, getReadingProgress, setComicReadingPreferences } from '../../lib/tauri';
+import { createKeyedSerialQueue } from '../../lib/keyedSerialQueue';
+import { saveReadingLocationInOrder } from './readingLocationQueue';
 import type { ComicOutline } from '../../types/models';
 import { isCurrentWindowFullscreen, setCurrentWindowFullscreen } from '../../lib/window';
 import { ignoreReaderShortcut } from './engine/keyboard';
@@ -16,6 +18,8 @@ import {
   stepPage,
   turnDelta,
 } from './comic/comicNavigation';
+
+const comicPreferenceQueue = createKeyedSerialQueue();
 
 interface ComicReaderProps {
   bookId: string;
@@ -50,7 +54,7 @@ export function ComicReader({ bookId, bookTitle, bookRootUrl, onClose }: ComicRe
   const flushProgress = useCallback((nextOutline: ComicOutline | null, index: number) => {
     const current = nextOutline?.pages[index];
     if (!nextOutline || !current) return;
-    void saveReadingLocation({
+    void saveReadingLocationInOrder({
       bookId,
       locationKind: 'fixed_page',
       locationVersion: 1,
@@ -145,17 +149,30 @@ export function ComicReader({ bookId, bookTitle, bookRootUrl, onClose }: ComicRe
     goTo(pageRef.current + turnDelta(side, direction));
   };
 
-  const updatePrefs = async (readingDirection: 'ltr' | 'rtl' | 'inherit', pageLayout: 'single' | 'continuous_vertical') => {
-    const next = await setComicReadingPreferences({
-      bookId,
-      readingDirection,
-      pageLayout,
-    });
-    outlineRef.current = next;
-    if (next.page_layout === 'continuous_vertical') {
-      requestJump.current = true;
-    }
-    setOutline(next);
+  const updatePrefs = (change: {
+    readingDirection?: 'ltr' | 'rtl' | 'inherit';
+    pageLayout?: 'single' | 'continuous_vertical';
+  }) => {
+    void comicPreferenceQueue(bookId, async () => {
+      const current = outlineRef.current;
+      if (!current) return;
+      const currentDirection = current.direction_override === 'rtl' || current.direction_override === 'ltr'
+        ? current.direction_override
+        : 'inherit';
+      const currentLayout = current.page_layout === 'continuous_vertical'
+        ? 'continuous_vertical'
+        : 'single';
+      const next = await setComicReadingPreferences({
+        bookId,
+        readingDirection: change.readingDirection ?? currentDirection,
+        pageLayout: change.pageLayout ?? currentLayout,
+      });
+      outlineRef.current = next;
+      if (next.page_layout === 'continuous_vertical') {
+        requestJump.current = true;
+      }
+      setOutline(next);
+    }).catch(() => undefined);
   };
 
   const chapterTitle = chapter
@@ -248,8 +265,8 @@ export function ComicReader({ bookId, bookTitle, bookRootUrl, onClose }: ComicRe
             goTo(index);
             setPanel(null);
           }}
-          onDirection={(value) => void updatePrefs(value, vertical ? 'continuous_vertical' : 'single')}
-          onLayout={(value) => void updatePrefs(outline.direction_override ? direction : 'inherit', value)}
+          onDirection={(value) => updatePrefs({ readingDirection: value })}
+          onLayout={(value) => updatePrefs({ pageLayout: value })}
         />
       )}
     </div>

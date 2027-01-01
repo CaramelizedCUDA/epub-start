@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rusqlite::Connection;
 use tauri::{AppHandle, Runtime};
@@ -18,6 +19,28 @@ use crate::source::{ReadSeek, SourceManager};
 
 use super::{parse_book_metadata, CoverCache};
 
+type ImportLockRegistry = Mutex<HashMap<String, Weak<Mutex<()>>>>;
+
+static IMPORT_LOCKS: OnceLock<ImportLockRegistry> = OnceLock::new();
+
+/// Serializes imports of one source locator so concurrent calls see the book
+/// stored by the previous call instead of racing on the UNIQUE locator row and
+/// its cover candidates.
+fn import_lock_for(source_locator: &str) -> Arc<Mutex<()>> {
+    let registry = IMPORT_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = match registry.lock() {
+        Ok(guards) => guards,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(existing) = locks.get(source_locator).and_then(Weak::upgrade) {
+        return existing;
+    }
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(source_locator.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
 pub fn import_book<R: Runtime>(
     app: &AppHandle<R>,
     db: &Mutex<Connection>,
@@ -25,6 +48,10 @@ pub fn import_book<R: Runtime>(
     source_manager: &SourceManager,
     source: SelectedSource,
 ) -> Result<Book, String> {
+    let source_lock = import_lock_for(&source.source_locator);
+    let _source_guard = source_lock
+        .lock()
+        .map_err(|_| "INTERNAL_ERROR: import lock poisoned".to_string())?;
     platform::validate_selected_source(&source)?;
     platform::validate_epub_source(app, &source.source_locator)?;
     let exact_existing = {
