@@ -521,8 +521,11 @@ fn cmp_chapter(left: &ChapterDraft, right: &ChapterDraft) -> Ordering {
     }
 }
 
+/// 章节话数用 `total_cmp` 比：全序，不依赖上游是否给过 NaN。
+/// `partial_cmp` 遇 NaN 返回 None，兜成 Equal 等于「NaN 和谁都一样」，
+/// 比较失去传递性，排序结果会跟着输入顺序变。
 fn cmp_f64(left: f64, right: f64) -> Ordering {
-    left.partial_cmp(&right).unwrap_or(Ordering::Equal)
+    left.total_cmp(&right)
 }
 
 fn cmp_natural(left: &str, right: &str) -> Ordering {
@@ -882,5 +885,191 @@ mod tests {
         assert_eq!(catalog.chapters.len(), 1);
         assert_eq!(catalog.chapters[0].title, "Vol 1/Chapter 1");
         assert_eq!(catalog.pages.len(), 2);
+    }
+
+    /// 固定种子的 Fisher–Yates：让「打乱输入」可复现，不引入随机数依赖。
+    fn shuffled(files: &[ListedFile], seed: u64) -> Vec<ListedFile> {
+        let mut out = files.to_vec();
+        let mut state = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        for index in (1..out.len()).rev() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let pick = (state >> 33) as usize % (index + 1);
+            out.swap(index, pick);
+        }
+        out
+    }
+
+    fn draft(sort_name: &str, number: Option<f64>) -> ChapterDraft {
+        ChapterDraft {
+            sort_name: sort_name.to_string(),
+            title: sort_name.to_string(),
+            number,
+            number_label: None,
+            pages: Vec::new(),
+            info: ComicInfo::default(),
+        }
+    }
+
+    fn permutations(count: usize) -> Vec<Vec<usize>> {
+        if count == 0 {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for shorter in permutations(count - 1) {
+            for at in 0..=shorter.len() {
+                let mut candidate = shorter.clone();
+                candidate.insert(at, count - 1);
+                out.push(candidate);
+            }
+        }
+        out
+    }
+
+    fn sort_names(drafts: &[ChapterDraft]) -> Vec<&str> {
+        drafts
+            .iter()
+            .map(|draft| draft.sort_name.as_str())
+            .collect()
+    }
+
+    /// 解析侧目前产不出 NaN（见下一个测试），这里直接构造草稿，
+    /// 证明比较器本身是全序：旧实现下这组输入会成环，结果跟着输入顺序变。
+    #[test]
+    fn chapter_sort_is_a_total_order_even_with_nan_numbers() {
+        // 旧实现把 NaN 兜成 Equal，下面三话成环：1 < 2，
+        // 2 与 NaN 落到名字「a < b」，1 与 NaN 落到名字「z > b」。
+        let one = draft("z", Some(1.0));
+        let two = draft("a", Some(2.0));
+        let nan = draft("b", Some(f64::NAN));
+        assert_eq!(cmp_chapter(&one, &two), Ordering::Less);
+        assert_eq!(cmp_chapter(&two, &nan), Ordering::Less);
+        assert_eq!(cmp_chapter(&one, &nan), Ordering::Less, "传递性");
+
+        // 同号靠名字决胜、无号排最后、NaN 排在所有有限值之后。
+        let spec: [(&str, Option<f64>); 5] = [
+            ("z", Some(1.0)),
+            ("a", Some(2.0)),
+            ("m", Some(2.0)),
+            ("b", Some(f64::NAN)),
+            ("n", None),
+        ];
+        for order in permutations(spec.len()) {
+            let mut drafts: Vec<ChapterDraft> = order
+                .iter()
+                .map(|index| draft(spec[*index].0, spec[*index].1))
+                .collect();
+            drafts.sort_by(cmp_chapter);
+            assert_eq!(
+                sort_names(&drafts),
+                vec!["z", "a", "m", "b", "n"],
+                "输入顺序 {order:?}"
+            );
+        }
+    }
+
+    /// C4 的前提：解析侧产不出 NaN，所以 cmp_f64 的全序是纯防御。
+    #[test]
+    fn non_finite_chapter_numbers_never_reach_the_sort() {
+        for raw in ["NaN", "nan", "inf", "-inf", "infinity", "1e999", "-1e999"] {
+            let info = parse_comicinfo(&format!("<ComicInfo><Number>{raw}</Number></ComicInfo>"));
+            assert_eq!(
+                info.number_value(),
+                None,
+                "ComicInfo <Number>{raw}</Number>"
+            );
+        }
+        // 文件名侧只切数字和一个小数点；超长数字串解析成 inf 后同样被拒。
+        assert_eq!(last_number(&"9".repeat(400)), None);
+        assert_eq!(parse_finite("1.5"), Some(1.5));
+
+        // 端到端：ComicInfo 写 NaN 的话回落到文件名里的数字，并按它排序。
+        let mut xml = HashMap::new();
+        xml.insert(
+            "A Chapter 10/ComicInfo.xml".into(),
+            "<ComicInfo><Number>NaN</Number></ComicInfo>".into(),
+        );
+        let files = vec![
+            file("A Chapter 10/01.jpg"),
+            file("A Chapter 10/ComicInfo.xml"),
+            file("B Chapter 2/01.jpg"),
+        ];
+        let catalog = build(&files, true, xml, HashMap::new()).expect("catalog");
+        assert_eq!(catalog.chapters[0].title, "B Chapter 2");
+        assert_eq!(catalog.chapters[1].title, "A Chapter 10");
+        assert_eq!(catalog.chapters[1].number_label.as_deref(), Some("NaN"));
+    }
+
+    /// 打乱输入顺序后，章节顺序和页序都不变：输入含同号、无号，以及 ComicInfo 写 NaN 的一话。
+    /// 那一话的 NaN 在解析侧被拒掉、回落到文件名里的数字，所以进到比较器的都是有限值；
+    /// 能抓旧比较器缺陷的是 chapter_sort_is_a_total_order_even_with_nan_numbers 的传递性断言。
+    #[test]
+    fn chapter_order_does_not_depend_on_input_order() {
+        let mut xml = HashMap::new();
+        xml.insert(
+            "Vol 1/Chapter 2/ComicInfo.xml".into(),
+            "<ComicInfo><Number>2</Number></ComicInfo>".into(),
+        );
+        xml.insert(
+            "Vol 1/Chapter 5/ComicInfo.xml".into(),
+            "<ComicInfo><Number>NaN</Number></ComicInfo>".into(),
+        );
+        let mut archives = HashMap::new();
+        archives.insert(
+            "Vol 2/Chapter 2.cbz".into(),
+            ArchiveChapter {
+                files: vec![file("01.jpg")],
+                comicinfo_xml: Some("<ComicInfo><Number>2</Number></ComicInfo>".into()),
+            },
+        );
+        archives.insert(
+            "Vol 2/Chapter 3.cbz".into(),
+            ArchiveChapter {
+                files: vec![file("01.jpg")],
+                comicinfo_xml: None,
+            },
+        );
+        let files = vec![
+            file("Vol 1/Chapter 2/01.jpg"),
+            file("Vol 1/Chapter 2/ComicInfo.xml"),
+            file("Vol 1/Chapter 5/01.jpg"),
+            file("Vol 1/Chapter 5/ComicInfo.xml"),
+            file("Vol 1/Chapter 10/01.jpg"),
+            file("Vol 1/Chapter 10/02.jpg"),
+            file("Special/Prologue/01.jpg"),
+            file("Vol 2/Chapter 2.cbz"),
+            file("Vol 2/Chapter 3.cbz"),
+        ];
+        let expected = vec![
+            "Vol 1/Chapter 2/01.jpg",
+            "Vol 2/Chapter 2.cbz/01.jpg",
+            "Vol 2/Chapter 3.cbz/01.jpg",
+            "Vol 1/Chapter 5/01.jpg",
+            "Vol 1/Chapter 10/01.jpg",
+            "Vol 1/Chapter 10/02.jpg",
+            "Special/Prologue/01.jpg",
+        ];
+
+        let mut orders: Vec<Vec<ListedFile>> = Vec::new();
+        for shift in 0..files.len() {
+            let mut rotated = files.clone();
+            rotated.rotate_left(shift);
+            orders.push(rotated);
+        }
+        let mut reversed = files.clone();
+        reversed.reverse();
+        orders.push(reversed);
+        for seed in 0..16 {
+            orders.push(shuffled(&files, seed));
+        }
+
+        for (index, order) in orders.iter().enumerate() {
+            let catalog = build(order, true, xml.clone(), archives.clone()).expect("catalog");
+            let keys: Vec<&str> = catalog.pages.iter().map(|page| page.key.as_str()).collect();
+            assert_eq!(keys, expected, "第 {index} 种输入顺序");
+        }
     }
 }
