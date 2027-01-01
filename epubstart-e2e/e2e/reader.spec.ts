@@ -111,9 +111,9 @@ test.describe("重排锚定", () => {
 });
 
 // ---- 点击区：左右各 25% ----
-// TODO(adapt)：点击发生在 iframe 内，harness 目标下 EPUB.js 没有 25% 点击区，只对 app 目标有意义。
+// TODO(adapt)：点击发生在 iframe 内，harness 目标下 EPUB.js 没有 25% 点击区，只对 app / app-real 目标有意义。
 test.describe("点击区", () => {
-  test.skip(TARGET !== "app", "仅 app 目标");
+  test.skip(TARGET !== "app" && TARGET !== "app-real", "仅 app / app-real 目标");
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   const cases: { name: string; xRatio: number; dir: "next" | "prev" | "none" }[] = [

@@ -1,13 +1,21 @@
-// app-real E2E 启动器：清空数据目录 → 编译并启动真实 Tauri 应用（调试端口 + EPUBSTART_DATA_DIR）→
-// 启动 Vite 开发服务器 → 等 CDP 就绪 → 运行 Playwright → 无论成败都关掉应用与 dev server 并清空数据目录。
+// app-real E2E 启动器：清空数据目录与 WebView2 profile → 编译（e2e identifier）并启动真实 Tauri 应用
+// （调试端口 + EPUBSTART_DATA_DIR）→ 启动 Vite 开发服务器 → 等 CDP 就绪 → 运行 Playwright
+// → 无论成败都关掉应用与 dev server，并清空应用数据目录和 e2e WebView2 数据目录。
 //
 // 为什么需要独立启动器：app-real 的目标是真实 Rust 后端 + WebView2，不是 Playwright 自带的浏览器；
 // 测试侧只通过 connectOverCDP 接管，进程生命周期由这里统一管理。
+//
+// WebView2 profile 隔离：Tauri 2.11 的窗口 dataDirectory 只能配相对路径，解析结果是
+// %LOCALAPPDATA%/<窗口 label>/<relative>，无法指向工作区；identifier 又是编译期写死的。
+// 所以构建时用 TAURI_CONFIG 只合并 identifier=com.epubstart.reader.e2e（不触碰 app.windows），
+// 让 WebView2 数据落到 %LOCALAPPDATA%/com.epubstart.reader.e2e，与用户真实 profile 隔离，每轮清空。
 //
 //   node scripts/e2e-app-real.mjs [--update-snapshots] [-g "..."] [playwright 参数...]
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +26,12 @@ const cdpPort = process.env.E2E_CDP_PORT ?? "9222";
 const cdpUrl = `http://127.0.0.1:${cdpPort}`;
 const devServerUrl = "http://127.0.0.1:1420";
 const appPageUrl = /^http:\/\/localhost:1420/;
+const APP_IDENTIFIER = "com.epubstart.reader.e2e";
+const REAL_APP_IDENTIFIER = "com.epubstart.reader";
+if (APP_IDENTIFIER === REAL_APP_IDENTIFIER) {
+  throw new Error("e2e identifier 不能与真实应用 identifier 相同");
+}
+const tauriConfigOverride = JSON.stringify({ identifier: APP_IDENTIFIER });
 const dataDir = path.join(SUITE_ROOT, ".app-data", "app-real");
 const appBin = path.join(
   REPO_ROOT,
@@ -27,21 +41,35 @@ const appBin = path.join(
   process.platform === "win32" ? "epub-start.exe" : "epub-start",
 );
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function clearDataDir() {
-  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  fs.mkdirSync(dataDir, { recursive: true });
+function localDataDir() {
+  if (process.platform === "win32") {
+    const base = process.env.LOCALAPPDATA;
+    return base && base.length > 0 ? base : path.join(os.homedir(), "AppData", "Local");
+  }
+  const xdg = process.env.XDG_DATA_HOME;
+  if (xdg && xdg.length > 0) return xdg;
+  return path.join(os.homedir(), ".local", "share");
 }
 
-function removeDataDir() {
-  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
-  // 父目录若已空则顺手移除（非空时 rmdirSync 会失败，忽略）
-  try {
-    fs.rmdirSync(path.dirname(dataDir));
-  } catch {
-    /* 忽略 */
-  }
+// Windows / Linux 上 Tauri 强制 WebView2/WebKitGTK 数据目录为 local_data_dir()/<identifier>；macOS 不在此逻辑内。
+const webviewDataDir = process.platform === "darwin" ? null : path.join(localDataDir(), APP_IDENTIFIER);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function removeDir(target, label) {
+  if (!fs.existsSync(target)) return false;
+  fs.rmSync(target, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
+  if (fs.existsSync(target)) throw new Error(`清理${label}失败：${target}`);
+  return true;
+}
+
+let runDirsPrepared = false;
+
+function clearRunDirs() {
+  removeDir(dataDir, "应用数据目录");
+  fs.mkdirSync(dataDir, { recursive: true });
+  if (webviewDataDir) removeDir(webviewDataDir, "WebView2 数据目录");
+  runDirsPrepared = true;
 }
 
 function startProcess(command, commandArgs, options) {
@@ -96,12 +124,26 @@ function waitForExit(proc, timeoutMs) {
   });
 }
 
+function isPortInUse(port, host = "127.0.0.1", timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    let settled = false;
+    const done = (inUse) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(inUse);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.once("timeout", () => done(false));
+  });
+}
+
 async function ensurePortFree(port, label) {
-  try {
-    await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(800) });
-    throw new Error(`${label} 端口 ${port} 已被占用，请先停掉占用进程`);
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("已被占用")) throw error;
+  if (await isPortInUse(port)) {
+    throw new Error(`${label} 端口 ${port} 已被占用（TCP 连接成功），请先停掉占用进程`);
   }
 }
 
@@ -155,11 +197,11 @@ async function waitForCdpPage(timeoutMs, appHandle) {
 
 function buildApp() {
   fs.mkdirSync(path.join(REPO_ROOT, "dist"), { recursive: true });
-  console.log("[app-real] cargo build（debug，真实后端）...");
+  console.log(`[app-real] cargo build（debug，identifier=${APP_IDENTIFIER}）...`);
   const result = spawnSync("cargo", ["build", "--manifest-path", path.join(REPO_ROOT, "src-tauri", "Cargo.toml")], {
     cwd: REPO_ROOT,
     stdio: "inherit",
-    env: { ...process.env, CARGO_BUILD_JOBS: "8" },
+    env: { ...process.env, CARGO_BUILD_JOBS: "8", TAURI_CONFIG: tauriConfigOverride },
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`cargo build 失败（exit ${result.status ?? result.signal}）`);
@@ -169,6 +211,7 @@ function buildApp() {
 let viteHandle = null;
 let appHandle = null;
 let cleaned = false;
+let cleanupFailed = false;
 
 async function cleanup() {
   if (cleaned) return;
@@ -181,11 +224,28 @@ async function cleanup() {
     killProcessTree(viteHandle.child);
     await waitForExit(viteHandle.child, 10000);
   }
+  if (!runDirsPrepared) return;
+  const hadWebviewData = webviewDataDir ? fs.existsSync(webviewDataDir) : false;
   try {
-    removeDataDir();
+    removeDir(dataDir, "应用数据目录");
+    // 父目录若已空则顺手移除（非空时 rmdirSync 会失败，忽略）
+    try {
+      fs.rmdirSync(path.dirname(dataDir));
+    } catch {
+      /* 忽略 */
+    }
   } catch (error) {
-    console.error(`[app-real] 清理数据目录失败：${dataDir}：${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = 1;
+    cleanupFailed = true;
+    console.error(`[app-real] ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (webviewDataDir) {
+    try {
+      removeDir(webviewDataDir, "WebView2 数据目录");
+      if (hadWebviewData) console.log(`[app-real] 已清理 WebView2 数据目录：${webviewDataDir}`);
+    } catch (error) {
+      cleanupFailed = true;
+      console.error(`[app-real] ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 
@@ -199,7 +259,7 @@ let exitCode = 1;
 try {
   await ensurePortFree(1420, "Vite dev server");
   await ensurePortFree(Number(cdpPort), "CDP");
-  clearDataDir();
+  clearRunDirs();
   buildApp();
 
   viteHandle = startProcess(process.execPath, [path.join(REPO_ROOT, "node_modules", "vite", "bin", "vite.js")], {
@@ -208,7 +268,9 @@ try {
   });
   await waitForHttp(`${devServerUrl}/`, 60000, "Vite dev server", viteHandle);
 
-  console.log(`[app-real] 启动应用（CDP ${cdpUrl}，数据目录 ${dataDir}）`);
+  console.log(
+    `[app-real] 启动应用（CDP ${cdpUrl}，数据目录 ${dataDir}，WebView2 数据目录 ${webviewDataDir ?? "平台默认"}）`,
+  );
   const browserArgs = [process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, `--remote-debugging-port=${cdpPort}`]
     .filter(Boolean)
     .join(" ");
@@ -221,6 +283,12 @@ try {
     },
   });
   await waitForCdpPage(120000, appHandle);
+  if (webviewDataDir && !fs.existsSync(webviewDataDir)) {
+    throw new Error(`identifier 覆盖未生效：预期 WebView2 数据目录不存在：${webviewDataDir}`);
+  }
+  if (webviewDataDir) {
+    console.log(`[app-real] WebView2 数据已落在 e2e 目录：${webviewDataDir}`);
+  }
 
   const run = spawnSync(process.execPath, [path.join(SUITE_ROOT, "scripts", "e2e.mjs"), "app-real", ...args], {
     cwd: SUITE_ROOT,
@@ -239,6 +307,6 @@ try {
   exitCode = 1;
 } finally {
   await cleanup();
-  if (process.exitCode !== 1) process.exitCode = exitCode;
+  if (cleanupFailed) exitCode = 1;
 }
-process.exit(process.exitCode ?? exitCode);
+process.exit(exitCode);

@@ -35,24 +35,17 @@ const REAL_FIXTURE_TITLES: Record<string, string> = {
   "cjk-mixed": "CJK Mixed",
 };
 
-const cdpSessions = new WeakMap<Page, CDPSession>();
 const emulatedDpr = new WeakMap<Page, number>();
-
-async function cdpSession(page: Page): Promise<CDPSession> {
-  let session = cdpSessions.get(page);
-  if (!session) {
-    session = await page.context().newCDPSession(page);
-    cdpSessions.set(page, session);
-  }
-  return session;
-}
 
 export async function emulateViewport(
   page: Page,
   viewport: Pick<ViewportCase, "width" | "height" | "dpr">,
 ): Promise<void> {
   if (TARGET !== "app-real") return;
-  const session = await cdpSession(page);
+  // Playwright 跨用例复用同一个真实页面时，旧 CDP 会话上再次下发 Emulation 不会生效
+  // （实测同一 worker 第二个用例 DPR 仍停在系统缩放值）。每次仿真新建一个会话，
+  // 旧会话不主动 detach，避免它的清理动作把刚生效的仿真参数重置回默认值。
+  const session = await page.context().newCDPSession(page);
   await session.send("Emulation.setDeviceMetricsOverride", {
     width: viewport.width,
     height: viewport.height,
@@ -60,11 +53,28 @@ export async function emulateViewport(
     mobile: false,
   });
   emulatedDpr.set(page, viewport.dpr);
-  // 只等视口尺寸已应用；排版稳定由走书器的 settle 负责。
-  await page.waitForFunction(
-    ([width, height]) => window.innerWidth === width && window.innerHeight === height,
-    [viewport.width, viewport.height] as const,
-  );
+  // 只等视口尺寸与 DPR 已应用（CDP 读回的 DPR 带 float32 噪声，按近似比较）；排版稳定由走书器的 settle 负责。
+  try {
+    await page.waitForFunction(
+      ([width, height, dpr]) =>
+        window.innerWidth === width &&
+        window.innerHeight === height &&
+        Math.abs(window.devicePixelRatio - dpr) < 0.001,
+      [viewport.width, viewport.height, viewport.dpr] as const,
+      { timeout: 10_000 },
+    );
+  } catch (error) {
+    const actual = await page.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio,
+      url: location.href,
+    }));
+    throw new Error(
+      `视口仿真未生效：目标 ${viewport.width}x${viewport.height}@${viewport.dpr}，实际 ${actual.innerWidth}x${actual.innerHeight}@${actual.devicePixelRatio}（${actual.url}）`,
+      { cause: error },
+    );
+  }
 }
 
 async function ensureRealFixturesImported(page: Page): Promise<void> {

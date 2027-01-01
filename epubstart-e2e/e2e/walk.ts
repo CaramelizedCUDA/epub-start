@@ -7,9 +7,13 @@ import type { PageRecord, Trajectory, ViewportCase } from "./types.ts";
 
 export const WALKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "in-page", "walker.js");
 
-/** 必须在 page.goto 之前调用：脚本会在每次导航后自动重新注入 */
+const walkerInstalled = new WeakSet<Page>();
+
+/** 必须在 page.goto 之前调用：脚本会在每次导航后自动重新注入。同一 Page 只注入一次（app-real 跨用例复用页面） */
 export async function installWalker(page: Page): Promise<void> {
+  if (walkerInstalled.has(page)) return;
   await page.addInitScript({ path: WALKER_PATH });
+  walkerInstalled.add(page);
 }
 
 interface WalkResult {
