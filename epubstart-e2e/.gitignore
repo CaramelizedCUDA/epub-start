@@ -3,6 +3,7 @@ test-results/
 playwright-report/
 # 生成物：由 npm run fixtures 确定性地重新生成。regression/ 和 fonts/ 里的文件要提交。
 fixtures/*.epub
+fixtures/*.cbz
 # app-real 每轮清空的隔离数据目录
 .app-data/
 smoke/last-run.log

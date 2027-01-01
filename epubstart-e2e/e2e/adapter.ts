@@ -33,7 +33,22 @@ const REAL_FIXTURE_TITLES: Record<string, string> = {
   "short-chapters": "Short Chapters",
   "chapter-top-image": "Chapter Top Image",
   "cjk-mixed": "CJK Mixed",
+  "progress-epub": "Progress EPUB",
+  "comic-fullscreen": "Comic Fullscreen",
+  "comic-progress": "Comic Progress",
 };
+
+export type RealBookFormat = "epub" | "cbz";
+
+const REAL_COMIC_FIXTURE_IDS = new Set(["comic-fullscreen", "comic-progress"]);
+
+export interface RealBookSummary {
+  id: string;
+  title: string;
+  format: string;
+  cover_cache_path: string | null;
+  status?: string;
+}
 
 const emulatedDpr = new WeakMap<Page, number>();
 
@@ -77,12 +92,33 @@ export async function emulateViewport(
   }
 }
 
+export async function invokeReal<T = unknown>(page: Page, cmd: string, args?: unknown): Promise<T> {
+  const result = await page.evaluate(
+    async ([command, payload]) => {
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+        }
+      ).__TAURI_INTERNALS__;
+      if (!internals) throw new Error("__TAURI_INTERNALS__ 不存在：app-real 需要运行在 Tauri 应用里");
+      return payload === null ? internals.invoke(command) : internals.invoke(command, payload);
+    },
+    [cmd, args ?? null] as const,
+  );
+  return result as T;
+}
+
+export async function listRealBooks(page: Page): Promise<RealBookSummary[]> {
+  const books = await invokeReal<RealBookSummary[]>(page, "list_books");
+  if (!Array.isArray(books)) throw new Error("list_books 返回值不是数组");
+  return books;
+}
+
 async function ensureRealFixturesImported(page: Page): Promise<void> {
-  const fixtures = Object.entries(REAL_FIXTURE_TITLES).map(([id, title]) => ({
-    id,
-    title,
-    path: path.join(ROOT, "fixtures", `${id}.epub`),
-  }));
+  const fixtures = Object.entries(REAL_FIXTURE_TITLES).map(([id, title]) => {
+    const format: RealBookFormat = REAL_COMIC_FIXTURE_IDS.has(id) ? "cbz" : "epub";
+    return { id, title, format, path: path.join(ROOT, "fixtures", `${id}.${format}`) };
+  });
   const statuses = await page.evaluate(async (items) => {
     const internals = (
       window as unknown as {
@@ -90,19 +126,139 @@ async function ensureRealFixturesImported(page: Page): Promise<void> {
       }
     ).__TAURI_INTERNALS__;
     if (!internals) throw new Error("__TAURI_INTERNALS__ 不存在：app-real 需要运行在 Tauri 应用里");
-    const existing = (await internals.invoke("list_books")) as { title: string }[];
-    const known = new Set(existing.map((book) => book.title));
+    const existing = (await internals.invoke("list_books")) as { title: string; format: string }[];
+    const known = new Set(existing.map((book) => `${book.format}:${book.title}`));
     for (const item of items) {
-      if (known.has(item.title)) continue;
-      const book = (await internals.invoke("import_book", {
-        source: { source_locator: item.path, source_kind: "desktop_path" },
-      })) as { title?: string };
-      known.add(book.title ?? item.title);
+      if (known.has(`${item.format}:${item.title}`)) continue;
+      if (item.format === "epub") {
+        const book = (await internals.invoke("import_book", {
+          source: { source_locator: item.path, source_kind: "desktop_path" },
+        })) as { title?: string; format?: string };
+        known.add(`${book.format ?? item.format}:${book.title ?? item.title}`);
+        continue;
+      }
+      // import_book 只接受 EPUB；CBZ 必须走应用真实的 inspect + commit 导入链路。
+      const inspection = (await internals.invoke("inspect_import_sources", {
+        sources: [{ source_locator: item.path, source_kind: "desktop_path" }],
+      })) as {
+        inspection_id: string;
+        candidates: Array<{
+          candidate_id: string;
+          detected_format?: string | null;
+          importable: boolean;
+          reason?: string | null;
+        }>;
+      };
+      const candidate = inspection.candidates.find((c) => c.importable && c.detected_format === "cbz");
+      if (!candidate) {
+        const reason = inspection.candidates.map((c) => c.reason).filter(Boolean).join("; ") || "没有可导入的 CBZ 候选";
+        throw new Error(`CBZ 夹具不可导入 ${item.path}：${reason}`);
+      }
+      const committed = (await internals.invoke("commit_import_candidates", {
+        inspectionId: inspection.inspection_id,
+        selections: [{ candidate_id: candidate.candidate_id }],
+      })) as {
+        imported: Array<{ title?: string; format?: string }>;
+        failed?: Array<{ suggested_title?: string; error?: string }>;
+      };
+      if (!committed.imported?.length || committed.failed?.length) {
+        throw new Error(`CBZ 夹具导入失败 ${item.path}：${JSON.stringify(committed.failed ?? [])}`);
+      }
+      for (const book of committed.imported) {
+        known.add(`${book.format ?? "cbz"}:${book.title ?? item.title}`);
+      }
     }
-    return items.map((item) => ({ title: item.title, imported: known.has(item.title) }));
+    return items.map((item) => ({
+      title: item.title,
+      format: item.format,
+      imported: known.has(`${item.format}:${item.title}`),
+    }));
   }, fixtures);
-  const missing = statuses.filter((item) => !item.imported).map((item) => item.title);
+  const missing = statuses.filter((item) => !item.imported).map((item) => `${item.format}:${item.title}`);
   if (missing.length) throw new Error(`app-real 夹具导入后仍不在书架：${missing.join(", ")}`);
+}
+
+async function waitForTauriInternals(page: Page, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ready = await page
+      .evaluate(() => Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__))
+      .catch(() => false);
+    if (ready) return true;
+    await page.waitForTimeout(200);
+  }
+  return false;
+}
+
+async function ensureRealAppReady(page: Page): Promise<void> {
+  // 启动器等到 CDP target 出现就交给 Playwright，此时首个文档可能尚未稳定；
+  // 等首屏 load + 短暂缓冲，避免在 Tauri 注入脚本注册前抢先导航。
+  await page.waitForLoadState("load").catch(() => undefined);
+  await page.waitForTimeout(300);
+  if (await waitForTauriInternals(page, 2_000)) return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.goto(`${baseUrl()}/`);
+    await page.waitForLoadState("load").catch(() => undefined);
+    if (await waitForTauriInternals(page, 3_000)) return;
+    await page.waitForTimeout(500);
+  }
+  throw new Error("app-real 页面未挂载 __TAURI_INTERNALS__：Tauri 运行时未就绪");
+}
+
+export async function openRealBookshelf(page: Page): Promise<void> {
+  if (TARGET !== "app-real") throw new Error("openRealBookshelf 仅用于 app-real 目标");
+  await ensureRealAppReady(page);
+  await ensureRealFixturesImported(page);
+  await page.goto(`${baseUrl()}/?e2e=1`);
+  await page.locator(".library-book-card").first().waitFor();
+}
+
+export async function openRealBookFromShelf(page: Page, title: string): Promise<void> {
+  const card = page.locator(".library-book-card", { hasText: title }).first();
+  await card.waitFor();
+  // 卡片点击先打开书籍操作面板，再点“开始阅读”才进入阅读器
+  await card.locator("button").first().click();
+  await page.getByRole("button", { name: "开始阅读", exact: true }).click();
+}
+
+export async function waitForRealReaderReady(
+  page: Page,
+  title: string,
+  format: RealBookFormat,
+): Promise<void> {
+  if (TARGET !== "app-real") throw new Error("waitForRealReaderReady 仅用于 app-real 目标");
+  if (format === "epub") {
+    await page.waitForFunction(() => {
+      const hook = (
+        window as unknown as {
+          __EPUBSTART_E2E__?: { rendition?: { getContents?: () => unknown[] } };
+        }
+      ).__EPUBSTART_E2E__;
+      const opening = (document.body.innerText || "").includes("正在打开");
+      return !opening && Boolean(hook?.rendition?.getContents?.().length);
+    });
+    return;
+  }
+  await page.waitForFunction(() => {
+    const text = document.body.innerText || "";
+    if (text.includes("正在打开漫画")) return false;
+    if (!document.querySelector('nav[aria-label="阅读工具"]')) return false;
+    const pageLabel = document.querySelector("[data-reader-page]")?.getAttribute("aria-label") ?? "";
+    if (!/^当前章节第 \d+ 页，共 \d+ 页$/.test(pageLabel)) return false;
+    return Array.from(document.querySelectorAll("img")).some((image) => image.complete && image.naturalWidth > 0);
+  });
+  // 用真实 get_comic_outline 核对页数与界面页码一致，不只看 DOM。
+  const books = await listRealBooks(page);
+  const book = books.find((item) => item.title === title && item.format === "cbz");
+  if (!book) throw new Error(`书架上找不到 CBZ《${title}》`);
+  const outline = await invokeReal<{ pages?: unknown[] }>(page, "get_comic_outline", { bookId: book.id });
+  const label = (await page.locator("[data-reader-page]").getAttribute("aria-label")) ?? "";
+  const total = Number(/共 (\d+) 页/.exec(label)?.[1]);
+  if (!Array.isArray(outline.pages) || outline.pages.length === 0 || outline.pages.length !== total) {
+    throw new Error(
+      `漫画就绪状态不一致：get_comic_outline 返回 ${outline.pages?.length ?? "?"} 页，界面显示共 ${total} 页`,
+    );
+  }
 }
 
 async function openAppReal(
@@ -110,33 +266,20 @@ async function openAppReal(
   file: string,
   viewport?: Pick<ViewportCase, "width" | "height" | "dpr">,
 ): Promise<void> {
-  const id = path.basename(file, ".epub");
+  const id = path.parse(file).name;
   const title = REAL_FIXTURE_TITLES[id];
   if (!title) throw new Error(`app-real 没有登记夹具 ${id} 的真实书名`);
+  const format: RealBookFormat = file.toLowerCase().endsWith(".cbz") ? "cbz" : "epub";
   if (viewport) await emulateViewport(page, viewport);
 
-  // 真实后端的书由 Rust 端导入并持久化；先确保 4 本夹具都在书架上，再进入带开发钩子的页面。
-  if (!page.url().startsWith(baseUrl())) {
-    await page.goto(`${baseUrl()}/`);
+  // 真实后端的书由 Rust 端导入并持久化；先确保全部夹具都在书架上，再进入带开发钩子的页面。
+  await openRealBookshelf(page);
+  const books = await listRealBooks(page);
+  if (!books.some((book) => book.title === title && book.format === format)) {
+    throw new Error(`书架上找不到《${title}》`);
   }
-  await ensureRealFixturesImported(page);
-  await page.goto(`${baseUrl()}/?e2e=1`);
-  await page.locator(".library-book-card").first().waitFor();
-
-  const card = page.locator(".library-book-card", { hasText: title }).first();
-  if ((await card.count()) === 0) throw new Error(`书架上找不到《${title}》`);
-  // 卡片点击先打开书籍操作面板，再点“开始阅读”才进入阅读器
-  await card.locator("button").first().click();
-  await page.getByRole("button", { name: "开始阅读", exact: true }).click();
-  await page.waitForFunction(() => {
-    const hook = (
-      window as unknown as {
-        __EPUBSTART_E2E__?: { rendition?: { getContents?: () => unknown[] } };
-      }
-    ).__EPUBSTART_E2E__;
-    const opening = (document.body.innerText || "").includes("正在打开");
-    return !opening && Boolean(hook?.rendition?.getContents?.().length);
-  });
+  await openRealBookFromShelf(page, title);
+  await waitForRealReaderReady(page, title, format);
 }
 
 export async function openFixture(

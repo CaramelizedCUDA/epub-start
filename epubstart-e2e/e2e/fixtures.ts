@@ -26,9 +26,15 @@ const cdpTest = base.extend({
     await use(context);
   },
   page: async ({ context }, use) => {
-    const pages = context.pages();
-    const page = pages.find((candidate) => candidate.url().startsWith("http://localhost:1420")) ?? pages[0];
-    if (!page) throw new Error("connectOverCDP 后没有找到真实应用页面");
+    // connectOverCDP 返回后页面 URL 可能还没刷新到 devUrl；hooks/test.use 会提前解析 page fixture，
+    // 不能立刻回退到 pages[0]（那可能是 about:blank，不带 Tauri 初始化脚本）。
+    const deadline = Date.now() + 30_000;
+    let page = context.pages().find((candidate) => candidate.url().startsWith("http://localhost:1420"));
+    while (!page && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      page = context.pages().find((candidate) => candidate.url().startsWith("http://localhost:1420"));
+    }
+    if (!page) throw new Error("connectOverCDP 后没有找到真实应用页面（http://localhost:1420）");
     await use(page);
   },
 });

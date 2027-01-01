@@ -182,6 +182,22 @@ const FIXTURES = {
 
 export const FIXTURE_IDS = Object.keys(FIXTURES);
 
+// 进度持久化 E2E 专用：不进入 matrix / selftest，避免与其他走书用例共用同一本真实书。
+const PROGRESS_EPUB_FIXTURES = {
+  "progress-epub"() {
+    const r = rng(55);
+    const num = numberer();
+    const chapters = [0, 1, 2, 3].map((i) => {
+      let body = `<h1>进度测试 ${i + 1}</h1>`;
+      for (let k = 0; k < 10; k++) {
+        body += `<p>${num()}${k % 2 ? cjk(r, 220) : latin(r, 240)}</p>`;
+      }
+      return { title: `进度测试 ${i + 1}`, body };
+    });
+    return { title: "Progress EPUB", chapters, images: [] };
+  },
+};
+
 // ---------------------------------------------------------------- 打包 EPUB
 
 const xhtml = (title, body) =>
@@ -319,6 +335,141 @@ export function zipStore(entries) {
   return Buffer.concat([...out, cd, end]);
 }
 
+// ---------------------------------------------------------------- PNG / CBZ
+
+/** Adler-32：PNG IDAT 的 zlib 流尾巴。手写 stored deflate，避免依赖 zlib 版本差异。 */
+function adler32(buf) {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < buf.length; i++) {
+    a = (a + buf[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, "ascii");
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([length, typeBuf, data, crc]);
+}
+
+/** 生成 RGB PNG；IDAT 使用未压缩 deflate block，输出只取决于像素，字节级确定。 */
+function pngRgb(width, height, pixel) {
+  const stride = width * 3 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * stride] = 0; // filter: None
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = pixel(x, y);
+      const at = y * stride + 1 + x * 3;
+      raw[at] = r;
+      raw[at + 1] = g;
+      raw[at + 2] = b;
+    }
+  }
+  const stream = [Buffer.from([0x78, 0x01])];
+  for (let offset = 0; offset < raw.length; offset += 65535) {
+    const len = Math.min(65535, raw.length - offset);
+    const header = Buffer.alloc(5);
+    header[0] = offset + len >= raw.length ? 1 : 0; // BFINAL, BTYPE=00 (stored)
+    header.writeUInt16LE(len, 1);
+    header.writeUInt16LE((~len) & 0xffff, 3);
+    stream.push(header, raw.subarray(offset, offset + len));
+  }
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(adler32(raw), 0);
+  stream.push(checksum);
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // color type: truecolor RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", Buffer.concat(stream)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const COMIC_PALETTES = [
+  { bg: [232, 176, 164], ink: [96, 40, 48] },
+  { bg: [166, 214, 180], ink: [32, 82, 58] },
+  { bg: [164, 196, 236], ink: [34, 58, 108] },
+  { bg: [240, 212, 150], ink: [104, 72, 24] },
+  { bg: [212, 184, 232], ink: [74, 44, 104] },
+];
+
+const COMIC_WIDTH = 48;
+const COMIC_HEIGHT = 64;
+
+function comicPng(seed, cover) {
+  const palette = COMIC_PALETTES[(seed + (cover ? 2 : 0)) % COMIC_PALETTES.length];
+  return pngRgb(COMIC_WIDTH, COMIC_HEIGHT, (x, y) => {
+    if (x < 2 || y < 2 || x >= COMIC_WIDTH - 2 || y >= COMIC_HEIGHT - 2) return [28, 28, 34];
+    if (cover) {
+      const diagonalA = Math.abs(x - (y * COMIC_WIDTH) / COMIC_HEIGHT) < 2.2;
+      const diagonalB = Math.abs(COMIC_WIDTH - 1 - x - (y * COMIC_WIDTH) / COMIC_HEIGHT) < 2.2;
+      return diagonalA || diagonalB ? palette.ink : palette.bg;
+    }
+    const block = (Math.floor((x + seed * 7) / 8) + Math.floor((y + seed * 3) / 8)) % 2 === 0;
+    const marker =
+      y >= COMIC_HEIGHT - 16 && y < COMIC_HEIGHT - 4 &&
+      x >= 4 && x < 4 + (seed + 1) * 6 && (x - 4) % 6 < 4;
+    if (marker) return palette.ink;
+    return block ? palette.bg : palette.ink;
+  });
+}
+
+function comicInfoXml(title) {
+  return `<?xml version="1.0" encoding="utf-8"?>\n` +
+    `<ComicInfo><Title>${esc(title)}</Title><Writer>Fixture</Writer><LanguageISO>zh</LanguageISO><Manga>No</Manga></ComicInfo>\n`;
+}
+
+/** 确定性多页 CBZ：根 cover.png 只做封面，page-*.png 为正文，ComicInfo.xml 提供书名。 */
+const COMIC_FIXTURES = {
+  "comic-fullscreen"() {
+    const title = "Comic Fullscreen";
+    return {
+      title,
+      pages: Array.from({ length: 5 }, (_, index) => ({
+        name: `page-${String(index + 1).padStart(2, "0")}.png`,
+        data: comicPng(index, false),
+      })),
+      cover: comicPng(0, true),
+      comicInfo: comicInfoXml(title),
+    };
+  },
+  "comic-progress"() {
+    const title = "Comic Progress";
+    return {
+      title,
+      pages: Array.from({ length: 5 }, (_, index) => ({
+        name: `page-${String(index + 1).padStart(2, "0")}.png`,
+        data: comicPng(index + 1, false),
+      })),
+      cover: comicPng(1, true),
+      comicInfo: comicInfoXml(title),
+    };
+  },
+};
+
+export const COMIC_FIXTURE_IDS = Object.keys(COMIC_FIXTURES);
+
+function buildCbz(def) {
+  const files = [];
+  const add = (name, data) => files.push({ name, data: Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8") });
+  add("cover.png", def.cover);
+  add("ComicInfo.xml", def.comicInfo);
+  for (const page of def.pages) add(page.name, page.data);
+  return zipStore(files);
+}
+
 // ---------------------------------------------------------------- 给自检页用
 
 /** 导出章节 HTML + 样式（图片内联成 data URI），供 e2e/selftest 在“模拟 rendition”里验证 fixture 本身 */
@@ -342,8 +493,10 @@ export function buildAll(outDir, fontsDir = path.join(ROOT, "fixtures", "fonts")
   fs.mkdirSync(outDir, { recursive: true });
   const fonts = loadFonts(fontsDir);
   const manifest = { fonts: fonts.map((f) => f.name), books: [] };
-  for (const id of FIXTURE_IDS) {
-    const def = FIXTURES[id]();
+  const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+  const epubDefs = { ...FIXTURES, ...PROGRESS_EPUB_FIXTURES };
+  for (const id of Object.keys(epubDefs)) {
+    const def = epubDefs[id]();
     const buf = buildEpub(id, def, fonts);
     const file = `${id}.epub`;
     fs.writeFileSync(path.join(outDir, file), buf);
@@ -353,7 +506,21 @@ export function buildAll(outDir, fontsDir = path.join(ROOT, "fixtures", "fonts")
       chapters: def.chapters.length,
       approxTextChars: textChars(def),
       bytes: buf.length,
-      sha256: crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16),
+      sha256: sha256(buf),
+    });
+  }
+  for (const id of COMIC_FIXTURE_IDS) {
+    const def = COMIC_FIXTURES[id]();
+    const buf = buildCbz(def);
+    const file = `${id}.cbz`;
+    fs.writeFileSync(path.join(outDir, file), buf);
+    manifest.books.push({
+      id,
+      file,
+      format: "cbz",
+      pages: def.pages.length,
+      bytes: buf.length,
+      sha256: sha256(buf),
     });
   }
   fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
@@ -363,7 +530,13 @@ export function buildAll(outDir, fontsDir = path.join(ROOT, "fixtures", "fonts")
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const outDir = path.resolve(process.argv[2] ?? path.join(ROOT, "fixtures"));
   const m = buildAll(outDir);
-  for (const b of m.books) console.log(`${b.file.padEnd(24)} ${String(b.chapters).padStart(3)} 章  约 ${String(b.approxTextChars).padStart(6)} 字  ${b.sha256}`);
+  for (const b of m.books) {
+    if (b.file.endsWith(".cbz")) {
+      console.log(`${b.file.padEnd(24)} ${String(b.pages).padStart(3)} 页  封面+ComicInfo        ${b.sha256}`);
+    } else {
+      console.log(`${b.file.padEnd(24)} ${String(b.chapters).padStart(3)} 章  约 ${String(b.approxTextChars).padStart(6)} 字  ${b.sha256}`);
+    }
+  }
   if (!m.fonts.length) {
     console.warn(
       "\n警告：fixtures/fonts/ 里没有字体文件。不变量检查不受影响，但排版快照会随机器上的系统字体变化，" +

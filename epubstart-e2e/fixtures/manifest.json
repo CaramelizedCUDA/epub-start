@@ -34,6 +34,30 @@
       "approxTextChars": 28283,
       "bytes": 1230881,
       "sha256": "9fa666427b929696"
+    },
+    {
+      "id": "progress-epub",
+      "file": "progress-epub.epub",
+      "chapters": 4,
+      "approxTextChars": 8769,
+      "bytes": 1166018,
+      "sha256": "651030f97f5d5fad"
+    },
+    {
+      "id": "comic-fullscreen",
+      "file": "comic-fullscreen.cbz",
+      "format": "cbz",
+      "pages": 5,
+      "bytes": 56960,
+      "sha256": "ecb8c29921f81654"
+    },
+    {
+      "id": "comic-progress",
+      "file": "comic-progress.cbz",
+      "format": "cbz",
+      "pages": 5,
+      "bytes": 56958,
+      "sha256": "f64f5efe02493f90"
     }
   ]
 }

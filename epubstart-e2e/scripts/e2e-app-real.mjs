@@ -7,8 +7,11 @@
 //
 // WebView2 profile 隔离：Tauri 2.11 的窗口 dataDirectory 只能配相对路径，解析结果是
 // %LOCALAPPDATA%/<窗口 label>/<relative>，无法指向工作区；identifier 又是编译期写死的。
-// 所以构建时用 TAURI_CONFIG 只合并 identifier=com.epubstart.reader.e2e（不触碰 app.windows），
+// 所以构建时用 TAURI_CONFIG 合并 identifier=com.epubstart.reader.e2e（不触碰 app.windows），
 // 让 WebView2 数据落到 %LOCALAPPDATA%/com.epubstart.reader.e2e，与用户真实 profile 隔离，每轮清空。
+// 同时把 e2e 数据目录下的 covers 追加进 assetProtocol.scope.allow（json_patch::merge 对数组整体替换，
+// 所以显式保留正式配置的 "$APPDATA/covers/**"），让真实 CBZ 封面能经 asset 协议加载；
+// 正式配置 src-tauri/tauri.conf.json 保持不变。
 //
 //   node scripts/e2e-app-real.mjs [--update-snapshots] [-g "..."] [playwright 参数...]
 
@@ -31,8 +34,21 @@ const REAL_APP_IDENTIFIER = "com.epubstart.reader";
 if (APP_IDENTIFIER === REAL_APP_IDENTIFIER) {
   throw new Error("e2e identifier 不能与真实应用 identifier 相同");
 }
-const tauriConfigOverride = JSON.stringify({ identifier: APP_IDENTIFIER });
 const dataDir = path.join(SUITE_ROOT, ".app-data", "app-real");
+const e2eCoverScope = path.join(dataDir, "covers", "**").replace(/\\/g, "/");
+const tauriConfigOverride = JSON.stringify({
+  identifier: APP_IDENTIFIER,
+  app: {
+    security: {
+      assetProtocol: {
+        scope: {
+          allow: ["$APPDATA/covers/**", e2eCoverScope],
+          deny: [],
+        },
+      },
+    },
+  },
+});
 const appBin = path.join(
   REPO_ROOT,
   "src-tauri",
