@@ -205,6 +205,9 @@ pub fn delete_book(conn: &Connection, id: &str) -> SqliteResult<(String, Option<
             params![id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        // The external-content FTS5 index has no cascade triggers, so
+        // remove its rows for this book before the cascade drops the content.
+        crate::db::search_fts::delete_rows_for_book(conn, id)?;
         conn.execute("DELETE FROM books WHERE id = ?1", params![id])?;
         Ok(artifacts)
     })();

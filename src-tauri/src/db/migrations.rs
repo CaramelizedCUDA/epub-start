@@ -1293,17 +1293,24 @@ mod tests {
             [],
         )
         .expect("seed search doc 0");
+        let rowid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO search_documents_fts(rowid, title, body) VALUES (?1, '序章', '在静谧的星空中寻找黎明信号')",
+            [rowid],
+        )
+        .expect("index v5 search doc 0 fts");
         conn.execute(
             "INSERT INTO search_documents (book_id,spine_index,href,title,body,cfi)
              VALUES ('b1',1,'ch2.xhtml','第二章','钟楼的回声与旧书页的墨香',NULL)",
             [],
         )
         .expect("seed search doc 1");
+        let rowid = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-            [],
+            "INSERT INTO search_documents_fts(rowid, title, body) VALUES (?1, '第二章', '钟楼的回声与旧书页的墨香')",
+            [rowid],
         )
-        .expect("rebuild v5 fts");
+        .expect("index v5 search doc 1 fts");
         conn.execute(
             "INSERT INTO search_index_state VALUES ('b1','{\"size\":1024}','ready',2,2,NULL,80)",
             [],
@@ -1489,11 +1496,12 @@ mod tests {
             [],
         )
         .expect("insert txt_segment");
+        let rowid = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-            [],
+            "INSERT INTO search_documents_fts(rowid, title, body) VALUES (?1, '第一章', '繁星点点的夜空')",
+            [rowid],
         )
-        .expect("rebuild fts");
+        .expect("index txt_segment fts");
 
         let fts_hits: i64 = conn
             .query_row(

@@ -543,6 +543,7 @@ fn persist_documents_with_budget(
     }
 
     let result = (|| -> rusqlite::Result<()> {
+        crate::db::search_fts::delete_rows_for_book(&conn, book_id)?;
         conn.execute("DELETE FROM search_documents WHERE book_id=?1", [book_id])?;
         for document in &extraction.documents {
             conn.execute(
@@ -560,11 +561,13 @@ fn persist_documents_with_budget(
                     document.cfi
                 ],
             )?;
+            crate::db::search_fts::insert_row(
+                &conn,
+                conn.last_insert_rowid(),
+                &document.title,
+                &document.body,
+            )?;
         }
-        conn.execute(
-            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-            [],
-        )?;
         let status = if extraction.cancelled {
             "error"
         } else {
@@ -668,28 +671,14 @@ fn enforce_search_task_budget(total: u64) -> Result<(), String> {
 }
 
 fn persist_error(db: &Mutex<Connection>, book_id: &str, error: &str) -> Result<(), String> {
-    persist_error_with_fts_sql(
-        db,
-        book_id,
-        error,
-        "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-    )
-}
-
-fn persist_error_with_fts_sql(
-    db: &Mutex<Connection>,
-    book_id: &str,
-    error: &str,
-    fts_rebuild_sql: &str,
-) -> Result<(), String> {
     let conn = db
         .lock()
         .map_err(|_| "INTERNAL_ERROR: db lock poisoned".to_string())?;
     conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(|error| map_search_sql_error("search error transaction failed", error))?;
     let result = (|| -> rusqlite::Result<()> {
+        crate::db::search_fts::delete_rows_for_book(&conn, book_id)?;
         conn.execute("DELETE FROM search_documents WHERE book_id=?1", [book_id])?;
-        conn.execute(fts_rebuild_sql, [])?;
         conn.execute(
             "INSERT INTO search_index_state (book_id,fingerprint_json,status,indexed_documents,total_documents,error_detail,updated_at)
              VALUES (?1,'{}','error',0,0,?2,?3)
@@ -834,9 +823,11 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-            [],
+        crate::db::search_fts::insert_row(
+            &conn,
+            conn.last_insert_rowid(),
+            "第一章",
+            "你好世界 Rust 搜索",
         )
         .unwrap();
         conn.execute(
@@ -932,12 +923,9 @@ mod tests {
                 params![(index + 1).to_string(), (index + 1) as i64, title, body],
             )
             .unwrap();
+            crate::db::search_fts::insert_row(&conn, conn.last_insert_rowid(), title, body)
+                .unwrap();
         }
-        conn.execute(
-            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-            [],
-        )
-        .unwrap();
 
         // 与 search_series 两个分支逐字一致的查询构造：FTS 引号短语、LIKE 转义 %+%。
         let queries = ["黎明信号", "rust", "号。黎", "Hello Rust", "黎信号明"];
@@ -1283,16 +1271,61 @@ mod tests {
         assert!(map_search_sql_error("write", error).starts_with("BOOK_RESOURCE_LIMIT_EXCEEDED:"));
     }
 
-    #[test]
-    fn persist_error_rolls_back_when_fts_rebuild_fails() {
-        let db = seeded_db();
-        let error = persist_error_with_fts_sql(
-            &db,
-            "b1",
-            "BOOK_SOURCE_UNAVAILABLE: test",
-            "INSERT INTO missing_search_fts(missing_search_fts) VALUES ('rebuild')",
+    fn assert_fts_matches_content(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('integrity-check')",
+            [],
         )
-        .unwrap_err();
+        .expect("fts index must match search_documents");
+    }
+
+    fn fts_rowids(conn: &Connection, query: &str) -> Vec<i64> {
+        let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
+        conn.prepare(
+            "SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH ?1 ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([&fts_query], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    fn seed_epub_book(conn: &Connection, book_id: &str, sort_order: i64) {
+        conn.execute(
+            "INSERT INTO books (id,title,authors_json,format,source_locator,source_kind,file_size_bytes,last_modified_ts,status,added_at,updated_at)
+             VALUES (?1,?1,'[]','epub',?2,'desktop_path',1,1,'available',1,1)",
+            params![book_id, format!("/{book_id}.epub")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO book_series VALUES (?1,'s1','',?2)",
+            params![book_id, sort_order],
+        )
+        .unwrap();
+    }
+
+    fn indexed_document(index: usize, title: &str, body: &str) -> SearchDocument {
+        SearchDocument {
+            locator_kind: "epub_spine".into(),
+            locator_key: index.to_string(),
+            locator_payload: format!("{{\"spine_index\":{index}}}"),
+            spine_index: Some(index as i64),
+            href: Some(format!("chapter-{index}.xhtml")),
+            title: title.into(),
+            body: body.into(),
+            cfi: Some(format!("epubcfi(/6/{}!)", index + 2)),
+        }
+    }
+
+    #[test]
+    fn persist_error_rolls_back_when_fts_delete_fails() {
+        let db = seeded_db();
+        db.lock()
+            .unwrap()
+            .execute_batch("DROP TABLE search_documents_fts;")
+            .unwrap();
+        let error = persist_error(&db, "b1", "BOOK_SOURCE_UNAVAILABLE: test").unwrap_err();
         assert!(error.starts_with("INTERNAL_ERROR:"));
         let conn = db.lock().unwrap();
         let body: String = conn
@@ -1311,6 +1344,269 @@ mod tests {
             .unwrap();
         assert_eq!(body, "你好世界 Rust 搜索");
         assert_eq!(status, "ready");
+    }
+
+    #[test]
+    fn persist_error_rolls_back_fts_rows_when_document_delete_fails() {
+        let db = seeded_db();
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_search_doc_delete BEFORE DELETE ON search_documents
+                 WHEN OLD.book_id='b1'
+                 BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;",
+            )
+            .unwrap();
+        let error = persist_error(&db, "b1", "BOOK_SOURCE_UNAVAILABLE: test").unwrap_err();
+        assert!(error.starts_with("INTERNAL_ERROR:"));
+        let conn = db.lock().unwrap();
+        let hits = fts_rowids(&conn, "你好世界");
+        assert_eq!(hits.len(), 1, "rolled-back FTS delete must keep old entry");
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM search_index_state WHERE book_id='b1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "ready");
+        assert_fts_matches_content(&conn);
+    }
+
+    #[test]
+    fn persist_documents_rolls_back_fts_and_documents_together_when_insert_fails() {
+        let db = seeded_db();
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_search_doc_insert BEFORE INSERT ON search_documents
+                 WHEN NEW.book_id='b1' AND NEW.body='boom'
+                 BEGIN SELECT RAISE(ABORT, 'forced insert failure'); END;",
+            )
+            .unwrap();
+        let extraction = SearchExtraction {
+            documents: vec![
+                indexed_document(0, "新章", "全新的正文内容"),
+                indexed_document(1, "失败章", "boom"),
+            ],
+            total_documents: 2,
+            ..SearchExtraction::default()
+        };
+        let error = persist_documents(&db, "b1", "{\"new\":true}", &extraction).unwrap_err();
+        assert!(error.starts_with("INTERNAL_ERROR:"));
+        let conn = db.lock().unwrap();
+        let body: String = conn
+            .query_row(
+                "SELECT body FROM search_documents WHERE book_id='b1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, "你好世界 Rust 搜索");
+        assert_eq!(fts_rowids(&conn, "你好世界").len(), 1);
+        assert!(fts_rowids(&conn, "全新的正文").is_empty());
+        let state: (String, String) = conn
+            .query_row(
+                "SELECT status,fingerprint_json FROM search_index_state WHERE book_id='b1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("ready".into(), "{}".into()));
+        assert_fts_matches_content(&conn);
+    }
+
+    #[test]
+    fn incremental_index_matches_full_rebuild_row_for_row() {
+        let db = seeded_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_epub_book(&conn, "b2", 1);
+            seed_epub_book(&conn, "b3", 2);
+        }
+        let b2 = SearchExtraction {
+            documents: vec![
+                indexed_document(0, "黎明信号", "钟楼在雾中回响，Hello Rust World"),
+                indexed_document(1, "第二章", "信号。黎明时分 星海搜索 繁星点点"),
+            ],
+            total_documents: 2,
+            ..SearchExtraction::default()
+        };
+        persist_documents(&db, "b2", "{\"b2\":1}", &b2).unwrap();
+        let b3 = SearchExtraction {
+            documents: vec![indexed_document(
+                0,
+                "终章",
+                "mixed CASE and 黎X明X信X号 plus 繁星点点",
+            )],
+            total_documents: 1,
+            ..SearchExtraction::default()
+        };
+        persist_documents(&db, "b3", "{\"b3\":1}", &b3).unwrap();
+        // Re-index b2 with different content: incremental delete of old rows + insert new.
+        let b2_updated = SearchExtraction {
+            documents: vec![indexed_document(
+                0,
+                "更新章",
+                "新内容。黎明信号在星海搜索中再次出现",
+            )],
+            total_documents: 1,
+            ..SearchExtraction::default()
+        };
+        persist_documents(&db, "b2", "{\"b2\":2}", &b2_updated).unwrap();
+        // Error path removes b3's rows incrementally.
+        persist_error(&db, "b3", "BOOK_SOURCE_UNAVAILABLE: test").unwrap();
+
+        let queries = [
+            "黎明信号",
+            "星海搜索",
+            "Hello Rust",
+            "Hello Rust World",
+            "繁星点点",
+            "新内容",
+            "更新章",
+            "钟楼",
+            "终章",
+            "mixed CASE",
+        ];
+        let index_hits: Vec<(String, Vec<i64>)> = {
+            let conn = db.lock().unwrap();
+            assert_fts_matches_content(&conn);
+            queries
+                .iter()
+                .map(|query| (query.to_string(), fts_rowids(&conn, query)))
+                .collect()
+        };
+        let series_hits: Vec<(String, Vec<(String, String, String)>)> = queries
+            .iter()
+            .map(|query| {
+                let results = search_series(&db, "s1", query.to_string(), None).unwrap();
+                (
+                    query.to_string(),
+                    results
+                        .into_iter()
+                        .map(|result| (result.book_id, result.locator_key, result.snippet))
+                        .collect(),
+                )
+            })
+            .collect();
+
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let rebuilt_index_hits: Vec<(String, Vec<i64>)> = {
+            let conn = db.lock().unwrap();
+            queries
+                .iter()
+                .map(|query| (query.to_string(), fts_rowids(&conn, query)))
+                .collect()
+        };
+        let rebuilt_series_hits: Vec<(String, Vec<(String, String, String)>)> = queries
+            .iter()
+            .map(|query| {
+                let results = search_series(&db, "s1", query.to_string(), None).unwrap();
+                (
+                    query.to_string(),
+                    results
+                        .into_iter()
+                        .map(|result| (result.book_id, result.locator_key, result.snippet))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(index_hits, rebuilt_index_hits);
+        assert_eq!(series_hits, rebuilt_series_hits);
+    }
+
+    #[test]
+    fn over_budget_persist_leaves_no_partial_rows_and_existing_book_searchable() {
+        let db = seeded_db();
+        seed_epub_book(&db.lock().unwrap(), "b2", 1);
+        let extraction = SearchExtraction {
+            documents: vec![indexed_document(0, "超预算", "半截数据超预算内容")],
+            total_documents: 1,
+            ..SearchExtraction::default()
+        };
+        let (existing_bytes, new_bytes, limit) = {
+            let conn = db.lock().unwrap();
+            let existing: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(
+                         length(CAST(title AS BLOB)) +
+                         length(CAST(body AS BLOB)) +
+                         length(CAST(href AS BLOB)) +
+                         length(CAST(COALESCE(cfi, '') AS BLOB))
+                     ), 0)
+                     FROM search_documents WHERE book_id <> 'b2'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let new_bytes = extraction_bytes(&extraction).unwrap();
+            (existing, new_bytes, existing as u64 + new_bytes - 1)
+        };
+        assert!(new_bytes > 0);
+        let error =
+            persist_documents_with_budget(&db, "b2", "{\"b2\":1}", &extraction, limit).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "BOOK_RESOURCE_LIMIT_EXCEEDED: search index exceeds {} bytes",
+                limit
+            )
+        );
+        mark_budget_error_preserving_documents(&db, "b2", &error).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let doc_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM search_documents WHERE book_id='b2'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(doc_count, 0);
+            assert!(fts_rowids(&conn, "半截数据").is_empty());
+            assert_fts_matches_content(&conn);
+        }
+        let hits = search_series(&db, "s1", "你好世界".into(), None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].book_id, "b1");
+        assert!(existing_bytes > 0);
+    }
+
+    #[test]
+    fn deleting_a_book_removes_its_fts_rows_without_touching_other_books() {
+        let db = seeded_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_epub_book(&conn, "b2", 1);
+        }
+        let b2 = SearchExtraction {
+            documents: vec![indexed_document(0, "第二本", "独有词语星海测试")],
+            total_documents: 1,
+            ..SearchExtraction::default()
+        };
+        persist_documents(&db, "b2", "{\"b2\":1}", &b2).unwrap();
+        let conn = db.lock().unwrap();
+        crate::db::repository::delete_book(&conn, "b1").unwrap();
+        assert_fts_matches_content(&conn);
+        assert!(fts_rowids(&conn, "你好世界").is_empty());
+        let b2_hits = fts_rowids(&conn, "星海测试");
+        assert_eq!(b2_hits.len(), 1);
+        conn.execute(
+            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(fts_rowids(&conn, "星海测试"), b2_hits);
+        assert!(fts_rowids(&conn, "你好世界").is_empty());
     }
 
     #[test]
@@ -1400,11 +1696,13 @@ mod tests {
                 [],
             )
             .expect("insert txt search doc");
-            conn.execute(
-                "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
-                [],
+            crate::db::search_fts::insert_row(
+                &conn,
+                conn.last_insert_rowid(),
+                "第一章",
+                "纯文本星海搜索测试",
             )
-            .expect("rebuild fts");
+            .expect("index txt search doc fts");
             conn.execute(
                 "INSERT INTO search_index_state VALUES ('t1',?1,'ready',1,1,NULL,2)",
                 [&fp_utf8],
@@ -1420,5 +1718,44 @@ mod tests {
         assert_eq!(hits[0].spine_index, None);
         assert_eq!(hits[0].href, None);
         assert!(hits[0].locator_payload.contains("\"char_start\":12"));
+    }
+
+    #[test]
+    fn legacy_full_rebuild_index_is_replaced_incrementally() {
+        let db = seeded_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_epub_book(&conn, "b2", 1);
+            conn.execute(
+                "INSERT INTO search_documents (book_id,locator_kind,locator_key,locator_payload,spine_index,href,title,body,cfi)
+                 VALUES ('b2','epub_spine','0','{}',0,'legacy.xhtml','旧版章节','旧版全量重建留下的索引词',NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+                [],
+            )
+            .unwrap();
+            assert_eq!(fts_rowids(&conn, "旧版全量").len(), 1);
+        }
+        let updated = SearchExtraction {
+            documents: vec![indexed_document(0, "新版章节", "增量写入后的新内容")],
+            total_documents: 1,
+            ..SearchExtraction::default()
+        };
+        persist_documents(&db, "b2", "{\"b2\":2}", &updated).unwrap();
+        let conn = db.lock().unwrap();
+        assert!(fts_rowids(&conn, "旧版全量").is_empty());
+        assert_eq!(fts_rowids(&conn, "新内容").len(), 1);
+        assert_fts_matches_content(&conn);
+        let before = fts_rowids(&conn, "新内容");
+        conn.execute(
+            "INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(fts_rowids(&conn, "新内容"), before);
+        assert!(fts_rowids(&conn, "旧版全量").is_empty());
     }
 }
