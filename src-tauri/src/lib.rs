@@ -51,6 +51,14 @@ pub fn run() {
             let db_path = app_data_dir.join("epubstart.db");
             let conn = Connection::open(&db_path)
                 .map_err(|e| format!("failed to open database: {}", e))?;
+            let journal_mode = db::connection::apply_connection_pragmas(&conn)
+                .map_err(|e| format!("failed to configure database connection: {}", e))?;
+            if journal_mode != db::connection::WAL_JOURNAL_MODE {
+                eprintln!(
+                    "[db] journal_mode is '{journal_mode}' instead of '{}'; WAL is unavailable on this filesystem, busy_timeout still applies",
+                    db::connection::WAL_JOURNAL_MODE
+                );
+            }
 
             migrations::run_migrations(&conn).map_err(|e| format!("migration failed: {}", e))?;
             let db = Arc::new(Mutex::new(conn));

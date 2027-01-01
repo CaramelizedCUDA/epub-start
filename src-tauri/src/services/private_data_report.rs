@@ -246,4 +246,24 @@ mod tests {
 
         fs::remove_dir_all(root).map_err(|error| error.to_string())
     }
+
+    #[test]
+    fn report_counts_wal_and_shm_files_as_database_bytes() -> Result<(), String> {
+        let root = test_root();
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        write_bytes(&root.join("epubstart.db"), 3)?;
+        write_bytes(&root.join("epubstart.db-wal"), 5)?;
+        write_bytes(&root.join("epubstart.db-shm"), 7)?;
+        write_bytes(&root.join("other.log"), 13)?;
+
+        let db = Connection::open_in_memory().map_err(|error| error.to_string())?;
+        run_migrations(&db).map_err(|error| error.to_string())?;
+
+        let report = collect_private_data_report(&root, &db)?;
+        assert_eq!(report.database_bytes, 15);
+        assert_eq!(report.other_bytes, 13);
+        assert_eq!(report.total_bytes, 28);
+
+        fs::remove_dir_all(root).map_err(|error| error.to_string())
+    }
 }
