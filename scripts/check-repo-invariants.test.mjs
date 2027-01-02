@@ -46,7 +46,7 @@ function validBaselineFiles() {
       },
     }),
     'src-tauri/capabilities/default.json': JSON.stringify({
-      permissions: ['core:default', 'core:window:allow-set-fullscreen'],
+      permissions: ['core:default', 'core:window:allow-set-fullscreen', 'core:window:allow-set-size'],
     }),
     'src-tauri/capabilities/desktop-dialog.json': JSON.stringify({
       platforms: ['linux', 'macOS', 'windows'],

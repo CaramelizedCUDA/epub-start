@@ -7,7 +7,7 @@ import ts from 'typescript';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const APPROVED_CAPABILITIES = {
-  'src-tauri/capabilities/default.json': ['core:default', 'core:window:allow-set-fullscreen'],
+  'src-tauri/capabilities/default.json': ['core:default', 'core:window:allow-set-fullscreen', 'core:window:allow-set-size'],
   'src-tauri/capabilities/desktop-dialog.json': ['dialog:default', 'dialog:allow-open'],
 };
 
