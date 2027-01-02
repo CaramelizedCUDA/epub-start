@@ -19,7 +19,6 @@ const DESKTOP_VP = { width: 1280, height: 800, dpr: 1 } as const;
 
 interface ReadingProgressRow {
   book_id: string;
-  location_cfi: string | null;
   location_kind?: string | null;
   location_version?: number | null;
   location_payload?: string | null;
@@ -84,11 +83,11 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
     expect(signature(mid), "advance 后应离开初始页").not.toBe(signature(initial));
     expect(mid.cfi).not.toBe("");
 
-    // 路径一：3 秒节流，等待 save_reading_progress 真正写入 SQLite。
+    // 路径一：3 秒节流，等待 save_reading_location 真正写入 SQLite。
     await expect
-      .poll(async () => (await readProgress(page, bookId))?.location_cfi ?? null, {
+      .poll(async () => (await readProgress(page, bookId))?.location_payload ?? null, {
         timeout: 15_000,
-        message: "翻页后 save_reading_progress 应经 3 秒节流落库",
+        message: "翻页后 save_reading_location 应经 3 秒节流落库",
       })
       .toBe(mid.cfi);
 
@@ -106,7 +105,7 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
 
     // 路径二：真实关闭 ReaderHost 触发 close() -> flushPendingProgress()。
     await expect
-      .poll(async () => (await readProgress(page, bookId))?.location_cfi ?? null, {
+      .poll(async () => (await readProgress(page, bookId))?.location_payload ?? null, {
         timeout: 15_000,
         message: "真实关闭阅读器时 flush 应把最新页 CFI 写入 SQLite",
       })
@@ -114,9 +113,11 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
     const closeFlushMs = Date.now() - closedAt;
 
     const stored = await readProgress(page, bookId);
-    expect(stored?.location_cfi).toBe(beforeClose.cfi);
+    expect(stored?.location_payload).toBe(beforeClose.cfi);
     expect(stored?.location_kind).toBe("epub_cfi");
     expect(stored?.location_version).toBe(1);
+    // EPUB 现在也带内容版本：open_book 算出的 epub:<sha256> 随位置一起落库。
+    expect(stored?.content_revision ?? "").toMatch(/^epub:[0-9a-f]{64}$/);
     expect(stored?.progression ?? 0).toBeGreaterThan(0);
 
     // 从书架重新打开：应用先读真实 SQLite，再恢复到保存的位置。
@@ -129,7 +130,8 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
     expect(restored.cfi).toBe(beforeClose.cfi);
 
     const afterReopen = await readProgress(page, bookId);
-    expect(afterReopen?.location_cfi).toBe(beforeClose.cfi);
+    expect(afterReopen?.location_payload).toBe(beforeClose.cfi);
+    expect(afterReopen?.content_revision).toBe(stored?.content_revision);
     // 便于排查的上下文（不影响断言）
     test.info().annotations.push({
       type: "progress-evidence",
@@ -183,7 +185,6 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
           return {
             location_kind: progress.location_kind,
             location_version: progress.location_version,
-            location_cfi: progress.location_cfi,
             content_revision: progress.content_revision,
             progression: progress.progression,
             payload,
@@ -194,7 +195,6 @@ test.describe("阅读进度持久化（app-real 真实 SQLite）", () => {
       .toEqual({
         location_kind: "fixed_page",
         location_version: 1,
-        location_cfi: null,
         content_revision: outline.content_revision,
         progression: 2 / (outline.pages.length - 1),
         payload: expectedPayload,

@@ -71,6 +71,7 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
       return {
         book: { ...summaryOf(b), source_locator: "e2e", source_kind: "local_file" },
         epub_root_url: `${cfg.bookBase}/book/${b.id}/`,
+        content_revision: "e2e-epub",
       };
     },
     get_global_reading_settings: () => cfg.defaults,
@@ -79,7 +80,6 @@ function injectTauriMock(cfg: { books: TauriMockBook[]; bookBase: string; defaul
     save_book_reading_settings: () => null,
     clear_book_reading_settings: () => null,
     get_reading_progress: () => null,
-    save_reading_progress: () => null,
     save_reading_location: () => null,
     get_comic_outline: () => comicOutline,
     set_comic_reading_preferences: () => comicOutline,

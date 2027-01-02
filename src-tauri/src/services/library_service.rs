@@ -226,11 +226,18 @@ pub fn open_book<R: Runtime>(
         None
     };
 
+    let content_revision = if matches!(book.format, BookFormat::Epub) {
+        Some(current_epub_revision(app, source_manager, &book)?)
+    } else {
+        None
+    };
+
     let capabilities = FormatCapabilities::for_format(&book.format);
     Ok(OpenBookResult {
         epub_root_url: platform::epub_root_url(&book.id),
         capabilities,
         txt_encoding,
+        content_revision,
         book,
     })
 }
@@ -722,65 +729,87 @@ pub fn list_books(db: &Mutex<Connection>) -> Result<Vec<BookSummary>, String> {
         .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())
 }
 
-/// Returns the saved reading progress for the given book, or `None`
+/// Returns the saved reading position for the given book, or `None`
 /// (JSON `null`) if no progress has been recorded yet.
-pub fn get_reading_progress(
+///
+/// An EPUB position records the revision of the content it was taken from. When
+/// the file no longer hashes to that revision the stored CFI describes a
+/// different book, so the locator is dropped and the reader opens at a safe
+/// position instead of being restored into the wrong place. Rows without a
+/// stored revision — everything written before this check existed — come back
+/// untouched: there is nothing to compare against, and dropping them would lose
+/// historical positions.
+pub fn get_reading_progress<R: Runtime>(
+    app: &AppHandle<R>,
     db: &Mutex<Connection>,
+    source_manager: &SourceManager,
     book_id: &str,
 ) -> Result<Option<ReadingProgress>, String> {
-    let conn = lock_db(db)?;
-    repository::get_reading_progress(&conn, book_id)
-        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())
+    read_validated_progress(db, book_id, |book| {
+        current_epub_revision(app, source_manager, book)
+    })
 }
 
-/// Persists the current reading position with upsert semantics.
-///
-/// `location_cfi` must be a non-empty EPUB CFI string within the
-/// character limit, `progression` must be in the range [0.0, 1.0],
-/// and the target book must be an EPUB. Re-queries the row after the
-/// upsert so callers receive canonical stored values.
-pub fn save_reading_progress(
+/// Reads one progress row and consults `current_revision` only when it is an
+/// EPUB position that carries a revision. The DB lock is released before any
+/// file I/O, and nothing is written: a mismatch is reported to the caller, never
+/// persisted, so the next open re-checks the same row.
+fn read_validated_progress(
     db: &Mutex<Connection>,
-    book_id: String,
-    location_cfi: String,
-    progression: f64,
-) -> Result<ReadingProgress, String> {
-    if !(0.0..=1.0).contains(&progression) {
-        return Err(format!(
-            "VALIDATION_ERROR: progression must be between 0.0 and 1.0, got {}",
-            progression
-        ));
-    }
-    let location_cfi = location_cfi.trim().to_string();
-    if location_cfi.is_empty() || location_cfi.chars().count() > MAX_CFI_CHARS {
-        return Err("VALIDATION_ERROR: invalid epub_cfi location".into());
-    }
-
-    let conn = lock_db(db)?;
-    let book = repository::find_book_by_id(&conn, &book_id)
-        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
-        .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?;
-    if !matches!(book.format, BookFormat::Epub) {
-        return Err("VALIDATION_ERROR: epub_cfi location requires an EPUB book".into());
-    }
-
-    let progress = ReadingProgress {
-        book_id,
-        location_cfi: Some(location_cfi),
-        location_kind: Some("epub_cfi".to_string()),
-        location_version: Some(1),
-        location_payload: None,
-        content_revision: None,
-        progression: Some(progression),
-        updated_at: unix_epoch_millis(),
+    book_id: &str,
+    current_revision: impl FnOnce(&Book) -> Result<String, String>,
+) -> Result<Option<ReadingProgress>, String> {
+    let (book, saved) = {
+        let conn = lock_db(db)?;
+        let book = repository::find_book_by_id(&conn, book_id)
+            .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?;
+        let saved = repository::get_reading_progress(&conn, book_id)
+            .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?;
+        (book, saved)
     };
 
-    repository::upsert_reading_progress_and_state(&conn, &progress)
-        .map_err(|_| "INTERNAL_ERROR: db upsert failed".to_string())?;
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    let Some(book) = book else {
+        return Ok(Some(saved));
+    };
 
-    repository::get_reading_progress(&conn, &progress.book_id)
-        .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
-        .ok_or_else(|| "INTERNAL_ERROR: progress was just saved but not found".to_string())
+    let Some(stored_revision) = saved.content_revision.as_deref() else {
+        return Ok(Some(saved));
+    };
+    // TXT and CBZ positions are validated by their own readers, which already
+    // hold the outline/encoding state; only EPUB has to look at the file here.
+    if !matches!(book.format, BookFormat::Epub)
+        || saved.location_kind.as_deref() != Some("epub_cfi")
+    {
+        return Ok(Some(saved));
+    }
+
+    if current_revision(&book)? == stored_revision {
+        return Ok(Some(saved));
+    }
+    Ok(Some(ReadingProgress {
+        book_id: saved.book_id,
+        location_kind: None,
+        location_version: None,
+        location_payload: None,
+        content_revision: None,
+        progression: saved.progression,
+        updated_at: saved.updated_at,
+    }))
+}
+
+/// Revision of the EPUB file currently on disk, computed from the archive's
+/// central directory alone — no entry is decompressed.
+fn current_epub_revision<R: Runtime>(
+    app: &AppHandle<R>,
+    source_manager: &SourceManager,
+    book: &Book,
+) -> Result<String, String> {
+    let (lease, _) = source_manager.acquire(app, &book.id, &book.source_locator)?;
+    let reader = lease.open_reader()?;
+    crate::formats::epub::content_revision(reader)
 }
 
 const MAX_LOCATION_PAYLOAD_BYTES: usize = 8_192;
@@ -837,22 +866,40 @@ pub fn save_reading_location(
     if location_payload.len() > MAX_LOCATION_PAYLOAD_BYTES {
         return Err("VALIDATION_ERROR: location_payload exceeds size limit".into());
     }
+    let content_revision = content_revision.and_then(|value| {
+        let trimmed = value.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
 
     let conn = lock_db(db)?;
     let book = repository::find_book_by_id(&conn, &book_id)
         .map_err(|_| "INTERNAL_ERROR: db query failed".to_string())?
         .ok_or_else(|| format!("BOOK_NOT_FOUND: no book with id {book_id}"))?;
 
-    let location_cfi = match location_kind.as_str() {
+    let location_payload = match location_kind.as_str() {
         "epub_cfi" => {
             if !matches!(book.format, BookFormat::Epub) {
                 return Err("VALIDATION_ERROR: epub_cfi location requires an EPUB book".into());
+            }
+            if location_version != 1 {
+                return Err("VALIDATION_ERROR: unsupported epub_cfi location version".into());
+            }
+            // A CFI only means something against the content it was taken from.
+            // Without a revision there is nothing to compare on the next open, so
+            // the write is rejected instead of storing a position that could
+            // never be validated.
+            if content_revision.is_none() {
+                return Err("VALIDATION_ERROR: epub_cfi location requires content_revision".into());
             }
             let cfi = location_payload.trim().to_string();
             if cfi.is_empty() || cfi.chars().count() > MAX_CFI_CHARS {
                 return Err("VALIDATION_ERROR: invalid epub_cfi location payload".into());
             }
-            Some(cfi)
+            cfi
         }
         "fixed_page" => {
             if !matches!(book.format, BookFormat::Cbz) {
@@ -871,7 +918,7 @@ pub fn save_reading_location(
                 }
             }
             let _ = parsed.page_index;
-            None
+            location_payload
         }
         "txt_anchor" => {
             if !matches!(book.format, BookFormat::Txt) {
@@ -892,7 +939,7 @@ pub fn save_reading_location(
                 return Err("VALIDATION_ERROR: invalid txt_anchor payload fields".into());
             }
             let _ = (parsed.byte_offset, parsed.char_offset);
-            None
+            location_payload
         }
         _ => {
             return Err(format!(
@@ -903,18 +950,10 @@ pub fn save_reading_location(
 
     let progress = ReadingProgress {
         book_id,
-        location_cfi,
         location_kind: Some(location_kind),
         location_version: Some(location_version),
         location_payload: Some(location_payload),
-        content_revision: content_revision.and_then(|v| {
-            let trimmed = v.trim().to_string();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            }
-        }),
+        content_revision,
         progression: Some(progression),
         updated_at: unix_epoch_millis(),
     };
@@ -1089,83 +1128,359 @@ mod tests {
         }
     }
 
-    #[test]
-    fn save_reading_progress_rejects_non_epub_book() {
+    fn seeded_db() -> Mutex<rusqlite::Connection> {
         let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
         crate::db::migrations::run_migrations(&conn).expect("migrate");
-        conn.execute(
-            "INSERT INTO books VALUES ('txt-book','TXT Title','[]','txt',NULL,'/novel.txt','desktop_path',1024,2,NULL,'available',NULL,3,4)",
-            [],
-        )
-        .expect("insert txt book");
-        let db = Mutex::new(conn);
+        Mutex::new(conn)
+    }
 
-        let error = save_reading_progress(&db, "txt-book".into(), "epubcfi(/6/2)".into(), 0.5)
-            .expect_err("TXT book must reject the EPUB-only progress command");
+    fn insert_book(db: &Mutex<rusqlite::Connection>, id: &str, book_format: &str) {
+        db.lock()
+            .expect("lock db")
+            .execute(
+                "INSERT INTO books VALUES (?1,'Title','[]',?2,NULL,?3,'desktop_path',1024,2,NULL,'available',NULL,3,4)",
+                rusqlite::params![id, book_format, format!("/source/{id}")],
+            )
+            .expect("insert book");
+    }
+
+    fn insert_progress(
+        db: &Mutex<rusqlite::Connection>,
+        book_id: &str,
+        kind: Option<&str>,
+        version: Option<i64>,
+        payload: Option<&str>,
+        revision: Option<&str>,
+    ) {
+        db.lock()
+            .expect("lock db")
+            .execute(
+                "INSERT INTO reading_progress (
+                    book_id, location_kind, location_version, location_payload,
+                    content_revision, progression, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 0.5, 7)",
+                rusqlite::params![book_id, kind, version, payload, revision],
+            )
+            .expect("insert progress");
+    }
+
+    #[test]
+    fn save_reading_location_rejects_epub_cfi_for_a_non_epub_book() {
+        let db = seeded_db();
+        insert_book(&db, "txt-book", "txt");
+
+        let error = save_reading_location(
+            &db,
+            "txt-book".into(),
+            "epub_cfi".into(),
+            1,
+            "epubcfi(/6/2)".into(),
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect_err("a TXT book must reject an EPUB position");
         assert!(error.starts_with("VALIDATION_ERROR:"));
     }
 
     #[test]
-    fn save_reading_progress_enforces_cfi_character_limit() {
-        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
-        crate::db::migrations::run_migrations(&conn).expect("migrate");
-        conn.execute(
-            "INSERT INTO books VALUES ('epub-book','EPUB Title','[]','epub',NULL,'/book.epub','desktop_path',1024,2,NULL,'available',NULL,3,4)",
-            [],
-        )
-        .expect("insert epub book");
-        let db = Mutex::new(conn);
+    fn save_reading_location_stores_the_epub_cfi_in_the_single_locator() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
 
-        let empty = save_reading_progress(&db, "epub-book".into(), "   ".into(), 0.5)
-            .expect_err("blank CFI must be rejected");
-        assert!(empty.starts_with("VALIDATION_ERROR:"));
+        let saved = save_reading_location(
+            &db,
+            "epub-book".into(),
+            "epub_cfi".into(),
+            1,
+            "  epubcfi(/6/2)  ".into(),
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect("save epub_cfi");
+
+        assert_eq!(saved.location_kind.as_deref(), Some("epub_cfi"));
+        assert_eq!(saved.location_version, Some(1));
+        assert_eq!(saved.location_payload.as_deref(), Some("epubcfi(/6/2)"));
+        assert_eq!(saved.content_revision.as_deref(), Some("epub:abc"));
+
+        let legacy: Option<String> = db
+            .lock()
+            .expect("lock db")
+            .query_row(
+                "SELECT location_cfi FROM reading_progress WHERE book_id='epub-book'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read legacy column");
+        assert_eq!(
+            legacy, None,
+            "the single write path must not populate the legacy column"
+        );
+    }
+
+    #[test]
+    fn save_reading_location_requires_a_revision_and_version_one_for_epub_cfi() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+
+        for (label, version, revision) in [
+            ("missing revision", 1, None),
+            ("blank revision", 1, Some("   ".to_string())),
+            ("unsupported version", 2, Some("epub:abc".to_string())),
+        ] {
+            let error = save_reading_location(
+                &db,
+                "epub-book".into(),
+                "epub_cfi".into(),
+                version,
+                "epubcfi(/6/2)".into(),
+                revision,
+                0.5,
+            )
+            .expect_err(label);
+            assert!(error.starts_with("VALIDATION_ERROR:"), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn save_reading_location_enforces_the_cfi_character_limit() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+
+        let blank = save_reading_location(
+            &db,
+            "epub-book".into(),
+            "epub_cfi".into(),
+            1,
+            "   ".into(),
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect_err("a blank CFI must be rejected");
+        assert!(blank.starts_with("VALIDATION_ERROR:"));
 
         let too_long = "x".repeat(MAX_CFI_CHARS + 1);
-        let error = save_reading_progress(&db, "epub-book".into(), too_long, 0.5)
-            .expect_err("CFI over 4096 characters must be rejected");
+        let error = save_reading_location(
+            &db,
+            "epub-book".into(),
+            "epub_cfi".into(),
+            1,
+            too_long,
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect_err("a CFI over 4096 characters must be rejected");
         assert!(error.starts_with("VALIDATION_ERROR:"));
 
         let boundary = "x".repeat(MAX_CFI_CHARS);
-        let saved = save_reading_progress(&db, "epub-book".into(), boundary.clone(), 0.5)
-            .expect("CFI at 4096 characters is accepted");
-        assert_eq!(saved.location_cfi.as_deref(), Some(boundary.as_str()));
+        let saved = save_reading_location(
+            &db,
+            "epub-book".into(),
+            "epub_cfi".into(),
+            1,
+            boundary.clone(),
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect("a CFI at 4096 characters is accepted");
+        assert_eq!(saved.location_payload.as_deref(), Some(boundary.as_str()));
     }
 
     #[test]
-    fn saving_progress_advances_independent_book_reading_state() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::db::migrations::run_migrations(&conn).unwrap();
-        conn.execute(
-            "INSERT INTO books VALUES ('book','Title','[]','epub',NULL,'/book.epub','desktop_path',1,2,NULL,'available',NULL,3,4)",
-            [],
-        )
-        .unwrap();
-        let db = Mutex::new(conn);
+    fn saving_a_location_advances_independent_book_reading_state() {
+        let db = seeded_db();
+        insert_book(&db, "book", "epub");
 
-        let saved = save_reading_progress(&db, "book".into(), "epubcfi(/6/2)".into(), 0.5).unwrap();
+        let saved = save_reading_location(
+            &db,
+            "book".into(),
+            "epub_cfi".into(),
+            1,
+            "epubcfi(/6/2)".into(),
+            Some("epub:abc".into()),
+            0.5,
+        )
+        .expect("save");
 
         let state = db
             .lock()
-            .unwrap()
+            .expect("lock db")
             .query_row(
                 "SELECT started_at,last_read_at FROM book_reading_state WHERE book_id='book'",
                 [],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
-            .unwrap();
+            .expect("read state");
         assert_eq!(state, (saved.updated_at, saved.updated_at));
     }
 
     #[test]
-    fn save_reading_location_validates_txt_anchor_and_keeps_location_cfi_null() {
-        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
-        crate::db::migrations::run_migrations(&conn).expect("migrate");
-        conn.execute(
-            "INSERT INTO books VALUES ('txt-book','TXT Title','[]','txt',NULL,'/novel.txt','desktop_path',1024,2,NULL,'available',NULL,3,4)",
-            [],
+    fn read_validated_progress_drops_a_locator_saved_against_another_revision() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+        insert_progress(
+            &db,
+            "epub-book",
+            Some("epub_cfi"),
+            Some(1),
+            Some("epubcfi(/6/2)"),
+            Some("epub:old"),
+        );
+
+        let stale = read_validated_progress(&db, "epub-book", |_| Ok("epub:new".to_string()))
+            .expect("read")
+            .expect("row");
+        assert_eq!(stale.location_kind, None);
+        assert_eq!(stale.location_version, None);
+        assert_eq!(stale.location_payload, None);
+        assert_eq!(stale.content_revision, None);
+        assert_eq!(stale.progression, Some(0.5));
+        assert_eq!(stale.updated_at, 7);
+
+        // Nothing was written: the stored row still describes the old position,
+        // so a later open against the original file restores it.
+        let stored = read_validated_progress(&db, "epub-book", |_| Ok("epub:old".to_string()))
+            .expect("read")
+            .expect("row");
+        assert_eq!(stored.location_payload.as_deref(), Some("epubcfi(/6/2)"));
+        assert_eq!(stored.content_revision.as_deref(), Some("epub:old"));
+    }
+
+    fn build_epub_bytes(chapter: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("OEBPS/c1.xhtml", options)
+            .expect("start chapter");
+        writer.write_all(chapter).expect("write chapter");
+        writer.finish().expect("finish archive").into_inner()
+    }
+
+    #[test]
+    fn an_edited_epub_file_drops_the_saved_position_on_the_next_open() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+
+        let original_revision = crate::formats::epub::content_revision(std::io::Cursor::new(
+            build_epub_bytes(b"<html><body>chapter one</body></html>"),
+        ))
+        .expect("revision of the original file");
+        let edited_revision = crate::formats::epub::content_revision(std::io::Cursor::new(
+            build_epub_bytes(b"<html><body>chapter one, revised</body></html>"),
+        ))
+        .expect("revision of the edited file");
+        assert_ne!(original_revision, edited_revision);
+
+        let saved = save_reading_location(
+            &db,
+            "epub-book".into(),
+            "epub_cfi".into(),
+            1,
+            "epubcfi(/6/2)".into(),
+            Some(original_revision.clone()),
+            0.5,
         )
-        .expect("insert txt book");
-        let db = Mutex::new(conn);
+        .expect("save");
+        assert_eq!(
+            saved.content_revision.as_deref(),
+            Some(original_revision.as_str())
+        );
+
+        // Reopening the untouched file still restores the position.
+        let unchanged =
+            read_validated_progress(&db, "epub-book", |_| Ok(original_revision.clone()))
+                .expect("read")
+                .expect("row");
+        assert_eq!(unchanged.location_payload.as_deref(), Some("epubcfi(/6/2)"));
+
+        // Reopening after the file changed must not restore the old CFI: the
+        // reader falls back to a safe position instead of a wrong one.
+        let after_edit = read_validated_progress(&db, "epub-book", |_| Ok(edited_revision))
+            .expect("read")
+            .expect("row");
+        assert_eq!(after_edit.location_kind, None);
+        assert_eq!(after_edit.location_version, None);
+        assert_eq!(after_edit.location_payload, None);
+        assert_eq!(after_edit.content_revision, None);
+        assert_eq!(after_edit.progression, Some(0.5));
+    }
+
+    #[test]
+    fn read_validated_progress_keeps_rows_it_cannot_compare() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+        // A historical row: no revision was recorded, so nothing can prove it wrong.
+        insert_progress(
+            &db,
+            "epub-book",
+            Some("epub_cfi"),
+            Some(1),
+            Some("epubcfi(/6/2)"),
+            None,
+        );
+
+        let saved = read_validated_progress(&db, "epub-book", |_| {
+            panic!("a row without a revision must not read the file")
+        })
+        .expect("read")
+        .expect("row");
+        assert_eq!(saved.location_kind.as_deref(), Some("epub_cfi"));
+        assert_eq!(saved.location_payload.as_deref(), Some("epubcfi(/6/2)"));
+    }
+
+    #[test]
+    fn read_validated_progress_skips_non_epub_rows() {
+        let db = seeded_db();
+        insert_book(&db, "txt-book", "txt");
+        insert_progress(
+            &db,
+            "txt-book",
+            Some("txt_anchor"),
+            Some(1),
+            Some("{\"byte_offset\":1}"),
+            Some("sha256:x:enc:utf-8"),
+        );
+
+        let saved = read_validated_progress(&db, "txt-book", |_| {
+            panic!("TXT positions are validated by their reader, not by this read path")
+        })
+        .expect("read")
+        .expect("row");
+        assert_eq!(saved.location_kind.as_deref(), Some("txt_anchor"));
+    }
+
+    #[test]
+    fn read_validated_progress_surfaces_a_revision_failure_and_an_unknown_book() {
+        let db = seeded_db();
+        insert_book(&db, "epub-book", "epub");
+        insert_progress(
+            &db,
+            "epub-book",
+            Some("epub_cfi"),
+            Some(1),
+            Some("epubcfi(/6/2)"),
+            Some("epub:old"),
+        );
+
+        let error = read_validated_progress(&db, "epub-book", |_| {
+            Err("BOOK_SOURCE_UNAVAILABLE: file not found".to_string())
+        })
+        .expect_err("a source that cannot be read must surface instead of a stale locator");
+        assert!(error.starts_with("BOOK_SOURCE_UNAVAILABLE:"));
+
+        let missing = read_validated_progress(&db, "no-such-book", |_| {
+            panic!("an unknown book has no position to validate")
+        })
+        .expect("read");
+        assert!(missing.is_none());
+    }
+
+    #[test]
+    fn save_reading_location_validates_txt_anchor_payloads() {
+        let db = seeded_db();
+        insert_book(&db, "txt-book", "txt");
 
         let payload = serde_json::json!({
             "byte_offset": 512,
@@ -1189,7 +1504,6 @@ mod tests {
         )
         .expect("save txt_anchor");
 
-        assert_eq!(saved.location_cfi, None);
         assert_eq!(saved.location_kind.as_deref(), Some("txt_anchor"));
         assert_eq!(saved.location_version, Some(1));
         assert_eq!(saved.location_payload.as_deref(), Some(payload.as_str()));
@@ -1205,7 +1519,7 @@ mod tests {
             "epub_cfi".into(),
             1,
             "epubcfi(/6/2)".into(),
-            None,
+            Some("epub:abc".into()),
             0.5,
         )
         .expect_err("epub_cfi rejected for TXT");

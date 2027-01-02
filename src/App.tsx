@@ -15,6 +15,7 @@ type View =
       bookRootUrl: string;
       capabilities?: FormatCapabilities;
       txtEncoding?: TxtBookEncodingState | null;
+      contentRevision?: string | null;
       initialHref?: string;
       initialCharOffset?: number;
       returnSection: LibrarySection;
@@ -50,6 +51,7 @@ function App() {
         bookRootUrl: result.epub_root_url,
         capabilities: result.capabilities,
         txtEncoding: result.txt_encoding ?? null,
+        contentRevision: result.content_revision ?? null,
         returnSection,
         initialHref,
         initialCharOffset,
@@ -83,6 +85,7 @@ function App() {
         bookRootUrl={view.bookRootUrl}
         capabilities={view.capabilities}
         txtEncoding={view.txtEncoding}
+        contentRevision={view.contentRevision}
         initialHref={view.initialHref}
         initialCharOffset={view.initialCharOffset}
         onClose={handleCloseReader}

@@ -38,7 +38,6 @@ import type {
   OpenBookArgs,
   RelocateBookArgs,
   GetReadingProgressArgs,
-  SaveReadingProgressArgs,
   SaveReadingLocationArgs,
   GetComicOutlineArgs,
   SetComicReadingPreferencesArgs,
@@ -173,12 +172,6 @@ export async function getReadingProgress(
   args: GetReadingProgressArgs,
 ): Promise<ReadingProgress | null> {
   return invoke<ReadingProgress | null>('get_reading_progress', args).catch(mapError);
-}
-
-export async function saveReadingProgress(
-  args: SaveReadingProgressArgs,
-): Promise<ReadingProgress> {
-  return invoke<ReadingProgress>('save_reading_progress', args).catch(mapError);
 }
 
 export async function beginReadingActivity(

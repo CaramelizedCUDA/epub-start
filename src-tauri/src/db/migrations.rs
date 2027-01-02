@@ -471,6 +471,24 @@ CREATE VIRTUAL TABLE search_documents_fts USING fts5(
 INSERT INTO search_documents_fts(search_documents_fts) VALUES ('rebuild');
 "#;
 
+// Data-only migration: the reading position now lives in location_kind /
+// location_version / location_payload / content_revision, and V6 only labelled
+// the legacy rows (kind + version) without copying the CFI out of
+// location_cfi. Copy it here so every historical EPUB position is readable
+// through the single locator representation. The legacy column is left exactly
+// as it was; production code neither reads nor writes it any more.
+const V7_SCHEMA: &str = r#"
+UPDATE reading_progress
+  SET location_kind = 'epub_cfi', location_version = 1
+  WHERE location_kind IS NULL AND location_cfi IS NOT NULL;
+
+UPDATE reading_progress
+  SET location_payload = location_cfi
+  WHERE location_kind = 'epub_cfi'
+    AND location_payload IS NULL
+    AND location_cfi IS NOT NULL;
+"#;
+
 pub fn run_migrations(conn: &Connection) -> SqliteResult<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
@@ -692,6 +710,34 @@ pub fn run_migrations(conn: &Connection) -> SqliteResult<()> {
         reenable?;
     }
 
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM _migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current < 7 {
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = (|| -> SqliteResult<()> {
+            conn.execute_batch(V7_SCHEMA)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            conn.execute(
+                "INSERT INTO _migrations (version, applied_at) VALUES (7, ?1)",
+                [now],
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => conn.execute_batch("COMMIT;")?,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(error);
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -761,11 +807,26 @@ mod tests {
             .unwrap(),
             "epubcfi(/6/2)"
         );
+        // V7 copies the historical CFI into the single locator representation.
+        assert_eq!(
+            conn.query_row(
+                "SELECT location_kind, location_version, location_payload
+                 FROM reading_progress WHERE book_id='b'",
+                [],
+                |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?
+                ))
+            )
+            .unwrap(),
+            ("epub_cfi".to_string(), 1, "epubcfi(/6/2)".to_string())
+        );
         assert_eq!(
             conn.query_row("SELECT MAX(version) FROM _migrations", [], |row| row
                 .get::<_, i64>(0))
                 .unwrap(),
-            6
+            7
         );
     }
 
@@ -1332,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn test_v6_empty_and_idempotent_startup() {
+    fn test_v7_empty_and_idempotent_startup() {
         let conn = Connection::open_in_memory().expect("open memory db");
         run_migrations(&conn).expect("first migration");
         run_migrations(&conn).expect("idempotent second migration");
@@ -1340,7 +1401,7 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         let fk_enabled: i64 = conn
             .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
@@ -1615,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn test_published_migrations_v1_through_v6_are_immutable() {
+    fn test_published_migrations_v1_through_v7_are_immutable() {
         let sha256_lf = |sql: &str| {
             let normalized = sql.replace("\r\n", "\n");
             let mut hasher = crate::formats::txt::sha256::Sha256::new();
@@ -1657,13 +1718,210 @@ mod tests {
                 V6_SCHEMA,
                 "ec58aed5b12e6888293ef887878e3c57450e681f104cbcb65bf22c5892679f6e",
             ),
+            (
+                "V7_SCHEMA",
+                V7_SCHEMA,
+                "bb53090c99b5557d4d423fe0c441bbe9e9f01202ee4ea8927f9a5011896b6b48",
+            ),
         ];
         for (name, sql, expected) in frozen {
             assert_eq!(
                 sha256_lf(sql),
                 expected,
-                "Published migration {name} was modified; schema migrations are append-only — add V7 instead."
+                "Published migration {name} was modified; schema migrations are append-only — add V8 instead."
             );
         }
+    }
+
+    /// A database exactly at V6: V5 fixture upgraded by the published V6 text.
+    fn setup_v6_db() -> Connection {
+        let conn = setup_populated_v5_db();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .expect("disable fk for the V6 rebuild");
+        conn.execute_batch(V6_SCHEMA).expect("apply V6 schema");
+        conn.execute(
+            "INSERT INTO _migrations (version, applied_at) VALUES (6, 0)",
+            [],
+        )
+        .expect("record V6");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("re-enable fk");
+        conn
+    }
+
+    fn insert_v6_book(conn: &Connection, id: &str, format: &str) {
+        conn.execute(
+            "INSERT INTO books (id,title,authors_json,format,cover_cache_path,source_locator,source_kind,file_size_bytes,last_modified_ts,package_identifier,status,status_detail,added_at,updated_at)
+             VALUES (?1,'Title','[]',?2,NULL,?3,'desktop_path',1024,2,NULL,'available',NULL,3,4)",
+            rusqlite::params![id, format, format!("/source/{id}")],
+        )
+        .expect("insert book");
+    }
+
+    #[test]
+    fn test_v7_backfills_legacy_epub_positions_and_leaves_other_rows_alone() {
+        let conn = setup_v6_db();
+        insert_v6_book(&conn, "b2", "txt");
+        insert_v6_book(&conn, "b3", "epub");
+        insert_v6_book(&conn, "b4", "epub");
+        conn.execute(
+            r#"INSERT INTO reading_progress (book_id, location_cfi, location_kind, location_version, location_payload, content_revision, progression, updated_at)
+               VALUES ('b2', NULL, 'txt_anchor', 1, '{"byte_offset":1}', 'sha256:x:enc:utf-8', 0.2, 40)"#,
+            [],
+        )
+        .expect("seed txt progress");
+        conn.execute(
+            "INSERT INTO reading_progress (book_id, location_cfi, location_kind, location_version, location_payload, content_revision, progression, updated_at)
+             VALUES ('b3', 'epubcfi(/6/8)', 'epub_cfi', 1, 'epubcfi(/6/9)', NULL, 0.3, 41)",
+            [],
+        )
+        .expect("seed progress that already has a payload");
+        conn.execute(
+            "INSERT INTO reading_progress (book_id, location_cfi, progression, updated_at)
+             VALUES ('b4', 'epubcfi(/6/10)', 0.4, 42)",
+            [],
+        )
+        .expect("seed unlabelled legacy progress");
+
+        run_migrations(&conn).expect("apply V7");
+
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
+            .expect("query version");
+        assert_eq!(version, 7);
+
+        // The historical EPUB position is readable through the single locator,
+        // and the legacy column still holds exactly what it held before.
+        let (kind, payload_version, payload, legacy): (
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT location_kind, location_version, location_payload, location_cfi
+                 FROM reading_progress WHERE book_id='b1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("read b1");
+        assert_eq!(kind.as_deref(), Some("epub_cfi"));
+        assert_eq!(payload_version, Some(1));
+        assert_eq!(payload.as_deref(), Some("epubcfi(/6/4!/4/2)"));
+        assert_eq!(legacy.as_deref(), Some("epubcfi(/6/4!/4/2)"));
+
+        let read_back = crate::db::repository::get_reading_progress(&conn, "b1")
+            .expect("repository read")
+            .expect("row");
+        assert_eq!(read_back.location_kind.as_deref(), Some("epub_cfi"));
+        assert_eq!(
+            read_back.location_payload.as_deref(),
+            Some("epubcfi(/6/4!/4/2)")
+        );
+
+        // A TXT position is not an EPUB position: nothing about it changes.
+        let (txt_kind, txt_payload, txt_legacy): (Option<String>, Option<String>, Option<String>) =
+            conn.query_row(
+                "SELECT location_kind, location_payload, location_cfi
+                 FROM reading_progress WHERE book_id='b2'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read b2");
+        assert_eq!(txt_kind.as_deref(), Some("txt_anchor"));
+        assert_eq!(txt_payload.as_deref(), Some(r#"{"byte_offset":1}"#));
+        assert_eq!(txt_legacy, None);
+
+        // A row that already carries a payload is never overwritten by the CFI.
+        let existing_payload: Option<String> = conn
+            .query_row(
+                "SELECT location_payload FROM reading_progress WHERE book_id='b3'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read b3");
+        assert_eq!(existing_payload.as_deref(), Some("epubcfi(/6/9)"));
+
+        // An unlabelled legacy row is labelled and backfilled.
+        let (b4_kind, b4_version, b4_payload): (Option<String>, Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT location_kind, location_version, location_payload
+                     FROM reading_progress WHERE book_id='b4'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read b4");
+        assert_eq!(b4_kind.as_deref(), Some("epub_cfi"));
+        assert_eq!(b4_version, Some(1));
+        assert_eq!(b4_payload.as_deref(), Some("epubcfi(/6/10)"));
+
+        // V7 is data-only: the schema, including the legacy column, is unchanged.
+        let columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(reading_progress)")
+            .expect("prepare table_info")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query table_info")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect columns");
+        assert!(
+            columns.iter().any(|name| name == "location_cfi"),
+            "the legacy column must survive the migration"
+        );
+    }
+
+    #[test]
+    fn test_v7_failure_rolls_back_the_backfill_and_a_retry_still_upgrades() {
+        let conn = setup_v6_db();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_v7_migration BEFORE INSERT ON _migrations
+             WHEN NEW.version = 7
+             BEGIN SELECT RAISE(ABORT, 'forced v7 tail failure'); END;",
+        )
+        .expect("create fail trigger");
+
+        assert!(run_migrations(&conn).is_err());
+
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
+            .expect("query version");
+        assert_eq!(version, 6);
+
+        let payload: Option<String> = conn
+            .query_row(
+                "SELECT location_payload FROM reading_progress WHERE book_id='b1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read payload");
+        assert_eq!(
+            payload, None,
+            "the backfill must roll back together with the version row"
+        );
+
+        let legacy: Option<String> = conn
+            .query_row(
+                "SELECT location_cfi FROM reading_progress WHERE book_id='b1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read legacy");
+        assert_eq!(legacy.as_deref(), Some("epubcfi(/6/4!/4/2)"));
+
+        conn.execute_batch("DROP TRIGGER fail_v7_migration;")
+            .expect("drop fail trigger");
+        run_migrations(&conn).expect("retry after the failure");
+
+        let retried: Option<String> = conn
+            .query_row(
+                "SELECT location_payload FROM reading_progress WHERE book_id='b1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read payload after retry");
+        assert_eq!(
+            retried.as_deref(),
+            Some("epubcfi(/6/4!/4/2)"),
+            "a failed upgrade must not cost the historical position"
+        );
     }
 }

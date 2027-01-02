@@ -14,7 +14,6 @@ pub mod open_book;
 pub mod reading_activity;
 pub mod relocate_book;
 pub mod save_book_image;
-pub mod save_reading_progress;
 pub mod search;
 pub mod select_epub_sources;
 pub mod settings;

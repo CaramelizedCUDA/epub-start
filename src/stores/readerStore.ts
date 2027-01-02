@@ -15,7 +15,7 @@ import {
   createNote as createNoteIpc,
   getReadingProgress,
   listNotes,
-  saveReadingProgress,
+  saveReadingLocation,
 } from '../lib/tauri';
 import { deleteNoteInOrder, updateNoteInOrder } from '../features/reader/noteMutationQueue';
 import type {
@@ -49,6 +49,12 @@ import {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const SAVE_THROTTLE_MS = 3000;
 
+/// Revision of the content the currently open book resolved to. Every saved
+/// position carries it, so a later open can tell whether the stored CFI still
+/// describes the same file. Assigned only after the previous book's pending
+/// write has been flushed with its own revision.
+let activeContentRevision: string | null = null;
+
 /// Saved reference to the `relocated` handler so we can call `off()` on close.
 let relocatedHandler: ((...args: unknown[]) => void) | null = null;
 let continuousScrollCleanup: (() => void) | null = null;
@@ -62,12 +68,25 @@ let notesRevision = 0;
 let progressLifecycleCleanup: (() => void) | null = null;
 const progressWrites = new Map<string, Promise<void>>();
 
-function queuedSaveReadingProgress(args: Parameters<typeof saveReadingProgress>[0]): Promise<void> {
+type SaveLocationArgs = Parameters<typeof saveReadingLocation>[0];
+
+function epubLocationArgs(bookId: string, cfi: string, progression: number): SaveLocationArgs {
+  return {
+    bookId,
+    locationKind: 'epub_cfi',
+    locationVersion: 1,
+    locationPayload: cfi,
+    contentRevision: activeContentRevision,
+    progression,
+  };
+}
+
+function queuedSaveLocation(args: SaveLocationArgs): Promise<void> {
   const previous = progressWrites.get(args.bookId);
   // Start an idle book's write immediately. Only writes to that book are serialized.
   const write = previous
-    ? previous.catch(() => undefined).then(() => saveReadingProgress(args))
-    : saveReadingProgress(args);
+    ? previous.catch(() => undefined).then(() => saveReadingLocation(args))
+    : saveReadingLocation(args);
   const pending = write.then(() => undefined);
   progressWrites.set(args.bookId, pending);
   const release = () => {
@@ -80,11 +99,7 @@ function queuedSaveReadingProgress(args: Parameters<typeof saveReadingProgress>[
 function throttledSave(bookId: string, cfi: string, progression: number) {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    queuedSaveReadingProgress({
-      bookId,
-      locationCfi: cfi,
-      progression,
-    }).catch((err: unknown) => {
+    queuedSaveLocation(epubLocationArgs(bookId, cfi, progression)).catch((err: unknown) => {
       console.error('Failed to save reading progress:', err);
     });
     saveTimer = null;
@@ -102,11 +117,9 @@ function flushPendingProgress(
     clearTimeout(saveTimer);
     saveTimer = null;
     if (bookId && currentCfi) {
-      queuedSaveReadingProgress({
-        bookId,
-        locationCfi: currentCfi,
-        progression: totalPages > 0 ? currentPage / totalPages : 0,
-      }).catch((err: unknown) => {
+      queuedSaveLocation(
+        epubLocationArgs(bookId, currentCfi, totalPages > 0 ? currentPage / totalPages : 0),
+      ).catch((err: unknown) => {
         console.error(errorLabel, err);
       });
     }
@@ -142,6 +155,7 @@ interface ReaderState {
     epubRootUrl: string,
     settings: ReadingSettings,
     initialHref?: string,
+    contentRevision?: string | null,
   ) => Promise<void>;
   close: () => void;
   flushProgress: () => Promise<void>;
@@ -190,6 +204,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     epubRootUrl: string,
     settings: ReadingSettings,
     initialHref?: string,
+    contentRevision?: string | null,
   ) => {
     const sessionId = ++readerSession;
     initialDisplay?.retire();
@@ -215,6 +230,9 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
       prev.totalPages,
       'Failed to flush reading progress before opening a new book:',
     );
+    // The flush above already captured the previous book's revision; every
+    // write from here on belongs to the book being opened.
+    activeContentRevision = contentRevision ?? null;
     if (prev.rendition && relocatedHandler) {
       prev.rendition.off('relocated', relocatedHandler);
     }
@@ -329,7 +347,10 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
       }
 
       // Keep the requested location through the initial theme/geometry settle.
-      const initialTarget = initialHref || saved?.location_cfi || undefined;
+      // A position saved against another revision of the file comes back without
+      // a locator, so the book opens at its start instead of a wrong place.
+      const savedCfi = saved?.location_kind === 'epub_cfi' ? saved.location_payload : undefined;
+      const initialTarget = initialHref || savedCfi || undefined;
       try {
         if (initialTarget) {
           await rendition.display(initialTarget);
@@ -410,6 +431,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
       totalPages,
       'Failed to flush reading progress on close:',
     );
+    activeContentRevision = null;
 
     // Remove event listener with saved reference
     if (rendition && relocatedHandler) {
@@ -557,11 +579,9 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
         set({ readingSettings: settings });
 
         if (bookId && currentCfi) {
-          await queuedSaveReadingProgress({
-            bookId,
-            locationCfi: currentCfi,
-            progression: totalPages > 0 ? currentPage / totalPages : 0,
-          });
+          await queuedSaveLocation(
+            epubLocationArgs(bookId, currentCfi, totalPages > 0 ? currentPage / totalPages : 0),
+          );
           if (!isCurrentTarget()) return;
         }
 

@@ -42,6 +42,7 @@ interface EpubReaderProps {
   bookTitle?: string;
   epubRootUrl: string;
   initialHref?: string;
+  contentRevision?: string | null;
   onClose: () => void;
 }
 
@@ -58,7 +59,7 @@ interface PageTurnEffect {
   progress: number;
 }
 
-export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClose }: EpubReaderProps) {
+export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, contentRevision, onClose }: EpubReaderProps) {
   const {
     open,
     close,
@@ -189,7 +190,7 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
         setSettingsScope(result.book_override ? 'book' : 'global');
         if (active && !openedRef.current) {
           openedRef.current = true;
-          return open(bookId, epubRootUrl, result.effective, initialHref);
+          return open(bookId, epubRootUrl, result.effective, initialHref, contentRevision);
         }
         return undefined;
       })
@@ -205,7 +206,7 @@ export function EpubReader({ bookId, bookTitle, epubRootUrl, initialHref, onClos
       close();
       openedRef.current = false;
     };
-  }, [bookId, epubRootUrl, initialHref, open, close]);
+  }, [bookId, epubRootUrl, initialHref, contentRevision, open, close]);
 
   const changeSettingsScope = (scope: 'global' | 'book') => {
     if (saveTimerRef.current !== null) {

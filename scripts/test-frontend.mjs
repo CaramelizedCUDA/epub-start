@@ -188,16 +188,16 @@ import type {
   SearchIndexStatus,
   SearchResult,
   ReadingProgress,
+  ReadingLocationKind,
   ReadingActivityReceipt,
   ReadingActivityState,
   UpdateNoteInput,
 } from '../types/models';
 
 type ProgressArgs = { bookId: string };
-type SaveProgressArgs = { bookId: string; locationCfi: string; progression: number };
 type SaveLocationArgs = {
   bookId: string;
-  locationKind: string;
+  locationKind: ReadingLocationKind;
   locationVersion: number;
   locationPayload: string;
   contentRevision?: string | null;
@@ -214,7 +214,6 @@ type ReaderIpc = {
   searchSeries: (args: { seriesId: string; query: string; limit?: number }) => Promise<SearchResult[]>;
   cancelSearchIndex: (args: { taskId: string }) => Promise<void>;
   getReadingProgress: (args: ProgressArgs) => Promise<ReadingProgress | null>;
-  saveReadingProgress: (args: SaveProgressArgs) => Promise<ReadingProgress>;
   saveReadingLocation: (args: SaveLocationArgs) => Promise<ReadingProgress>;
   listNotes: (args: ProgressArgs) => Promise<Note[]>;
   createNote: (args: { note: CreateNoteInput }) => Promise<Note>;
@@ -231,15 +230,14 @@ const defaults: ReaderIpc = {
   searchSeries: async () => [],
   cancelSearchIndex: async () => undefined,
   getReadingProgress: async () => null,
-  saveReadingProgress: async ({ bookId, locationCfi, progression }) => ({
+  saveReadingLocation: async ({
+    bookId, locationKind, locationVersion, locationPayload, contentRevision, progression,
+  }) => ({
     book_id: bookId,
-    location_cfi: locationCfi,
-    progression,
-    updated_at: 0,
-  }),
-  saveReadingLocation: async ({ bookId, progression }) => ({
-    book_id: bookId,
-    location_cfi: null,
+    location_kind: locationKind,
+    location_version: locationVersion,
+    location_payload: locationPayload,
+    content_revision: contentRevision ?? null,
     progression,
     updated_at: 0,
   }),
@@ -273,10 +271,6 @@ export function resetReaderIpc(): void {
 
 export function getReadingProgress(args: ProgressArgs): Promise<ReadingProgress | null> {
   return handlers.getReadingProgress(args);
-}
-
-export function saveReadingProgress(args: SaveProgressArgs): Promise<ReadingProgress> {
-  return handlers.saveReadingProgress(args);
 }
 
 export function saveReadingLocation(args: SaveLocationArgs): Promise<ReadingProgress> {

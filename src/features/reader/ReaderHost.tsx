@@ -12,6 +12,7 @@ export interface ReaderHostProps {
   bookRootUrl: string;
   capabilities?: FormatCapabilities;
   txtEncoding?: TxtBookEncodingState | null;
+  contentRevision?: string | null;
   initialHref?: string;
   initialCharOffset?: number;
   onClose: () => void;
@@ -23,6 +24,7 @@ export function ReaderHost({
   format,
   bookRootUrl,
   txtEncoding,
+  contentRevision,
   initialHref,
   initialCharOffset,
   onClose,
@@ -69,6 +71,7 @@ export function ReaderHost({
         bookTitle={bookTitle}
         epubRootUrl={bookRootUrl}
         initialHref={initialHref}
+        contentRevision={contentRevision}
         onClose={onClose}
       />
     );

@@ -269,7 +269,7 @@ test('a failed progress read cannot silently display and overwrite the start pag
 
 test('reopening the same book waits for its outstanding exit save', async () => {
   const a = new Book(); const second = new Book(); books(a, second); const saved = gate(); let reads = 0;
-  ipc.setReaderIpc({ getReadingProgress: async () => { reads += 1; return null; }, saveReadingProgress: () => saved.promise });
+  ipc.setReaderIpc({ getReadingProgress: async () => { reads += 1; return null; }, saveReadingLocation: () => saved.promise });
   await open(); a.rendition.relocate('opaque-exit-position'); store.getState().close();
   const reopening = open(); await tick();
   try { assert.equal(reads, 1); } finally { saved.resolve({}); await reopening; }
@@ -278,12 +278,12 @@ test('reopening the same book waits for its outstanding exit save', async () => 
 
 test('exit writes cannot overtake an earlier settings progress write for the same book', async () => {
   const a = new Book(); books(a); const first = gate(); const calls = [];
-  ipc.setReaderIpc({ saveReadingProgress: (args) => { calls.push(args); return calls.length === 1 ? first.promise : Promise.resolve({}); } });
+  ipc.setReaderIpc({ saveReadingLocation: (args) => { calls.push(args); return calls.length === 1 ? first.promise : Promise.resolve({}); } });
   await open(); store.setState({ currentCfi: 'opaque-first', currentPage: 1, totalPages: 4 });
   const apply = store.getState().applyReadingSettings(settings()); await until(() => calls.length === 1);
   a.rendition.relocate('opaque-last'); store.getState().close(); await tick();
   try { assert.equal(calls.length, 1); } finally { first.resolve({}); await apply; await tick(); }
-  assert.equal(calls.length, 2); assert.equal(calls[1].locationCfi, 'opaque-last');
+  assert.equal(calls.length, 2); assert.equal(calls[1].locationPayload, 'opaque-last');
 });
 
 test('an old-book search response cannot populate the newly opened book', async () => {
@@ -614,7 +614,7 @@ test('a marker callback retained after settings reflow cannot open a note menu i
 
 test('an explicit series hit opens its chapter rather than the older saved location', async () => {
   const a = new Book(); books(a);
-  ipc.setReaderIpc({ getReadingProgress: async () => ({ book_id: 'A', location_cfi: 'opaque-saved', progression: 0.5, updated_at: 1 }) });
+  ipc.setReaderIpc({ getReadingProgress: async () => ({ book_id: 'A', location_kind: 'epub_cfi', location_payload: 'opaque-saved', progression: 0.5, updated_at: 1 }) });
   await store.getState().open('A', 'epub://localhost/book/A/', settings(), 'Text/hit.xhtml');
   assert.equal(a.rendition.displayCalls[0], 'Text/hit.xhtml');
   assert.equal(store.getState().currentCfi, null, 'a chapter href is not manufactured into a CFI');

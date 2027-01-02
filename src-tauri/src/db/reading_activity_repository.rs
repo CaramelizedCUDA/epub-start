@@ -79,7 +79,7 @@ pub struct ReadingInsightSegment {
 
 pub fn list_reading_insight_books(conn: &Connection) -> SqliteResult<Vec<ReadingInsightBook>> {
     let mut stmt = conn.prepare(
-        "SELECT b.*,rp.book_id AS progress_book_id,rp.location_cfi,rp.location_kind,
+        "SELECT b.*,rp.book_id AS progress_book_id,rp.location_kind,
                 rp.location_version,rp.location_payload,rp.content_revision,
                 rp.progression,rp.updated_at AS progress_updated_at,
                 brs.last_read_at,bs.series_id,s.name AS series_name,bs.sort_order
@@ -96,7 +96,6 @@ pub fn list_reading_insight_books(conn: &Connection) -> SqliteResult<Vec<Reading
         let progress = if let Some(book_id) = progress_book_id {
             Some(super::models::ReadingProgress {
                 book_id,
-                location_cfi: row.get("location_cfi")?,
                 location_kind: row.get("location_kind")?,
                 location_version: row.get("location_version")?,
                 location_payload: row.get("location_payload")?,

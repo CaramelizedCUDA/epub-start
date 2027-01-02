@@ -11,7 +11,8 @@ use super::capabilities::{
     FormatMetadata, MetadataProvider, ResourceContent, ResourceProvider, SearchContentProvider,
     SearchDocument, SearchExtraction,
 };
-use super::zip_name::{decode_entry_name, entry_name_matches};
+use super::zip_name::{decode_entry_name, decoded_entry_name, entry_name_matches};
+use crate::formats::txt::sha256::Sha256;
 use crate::source::ReadSeek;
 
 pub struct EpubFormatHandler;
@@ -865,6 +866,42 @@ pub fn read_zip_entry_by_name(
     Ok(buf)
 }
 
+/// Revision of an EPUB's content, in the same shape as the CBZ one
+/// (`cbz:<sha256>`): a digest of the ZIP central directory only.
+///
+/// Only entry headers are read, so opening a book costs one pass over at most
+/// `MAX_ZIP_ENTRIES` headers and never decompresses a page. Each entry is
+/// digested as `name\tsize\tcrc32` and the per-entry digests are sorted before
+/// the final digest, so re-packing the same entries in another order keeps the
+/// revision while any renamed, resized or re-written entry changes it.
+pub fn content_revision<R: Read + Seek>(reader: R) -> Result<String, String> {
+    let mut archive = ZipArchive::new(reader)
+        .map_err(|_| "BOOK_PARSE_FAILED: cannot open EPUB archive".to_string())?;
+    validate_archive_budget(&mut archive)
+        .map_err(|error| format!("BOOK_RESOURCE_LIMIT_EXCEEDED: {error}"))?;
+
+    let mut entries: Vec<[u8; 32]> = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| "BOOK_PARSE_FAILED: cannot read EPUB archive entry".to_string())?;
+        let mut hasher = Sha256::new();
+        hasher.update(decoded_entry_name(&entry).as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.size().to_string().as_bytes());
+        hasher.update(b"\t");
+        hasher.update(entry.crc32().to_string().as_bytes());
+        entries.push(hasher.finalize());
+    }
+    entries.sort_unstable();
+
+    let mut hasher = Sha256::new();
+    for digest in &entries {
+        hasher.update(digest);
+    }
+    Ok(format!("epub:{}", hasher.finalize_hex()))
+}
+
 pub fn validate_archive_budget<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(format!(
@@ -966,6 +1003,66 @@ mod tests {
         assert_eq!(MAX_ZIP_ENTRIES, 5000);
         assert_eq!(MAX_DECOMPRESSED_SIZE, 2 * 1024 * 1024 * 1024);
         assert_eq!(MAX_COMPRESSION_RATIO, 200);
+    }
+
+    fn build_revision_epub(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(body).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn revision_of_entries(entries: &[(&str, &[u8])]) -> String {
+        content_revision(std::io::Cursor::new(build_revision_epub(entries))).expect("revision")
+    }
+
+    #[test]
+    fn content_revision_ignores_entry_order_but_tracks_names_and_bytes() {
+        let original = revision_of_entries(&[
+            ("OEBPS/c1.xhtml", b"<html>one</html>"),
+            ("OEBPS/c2.xhtml", b"<html>two</html>"),
+        ]);
+        assert!(original.starts_with("epub:"), "{original}");
+        assert_eq!(original.len(), "epub:".len() + 64);
+
+        let reordered = revision_of_entries(&[
+            ("OEBPS/c2.xhtml", b"<html>two</html>"),
+            ("OEBPS/c1.xhtml", b"<html>one</html>"),
+        ]);
+        assert_eq!(
+            original, reordered,
+            "re-packing the same entries must keep the revision"
+        );
+
+        let edited = revision_of_entries(&[
+            ("OEBPS/c1.xhtml", b"<html>one</html>"),
+            ("OEBPS/c2.xhtml", b"<html>two, revised</html>"),
+        ]);
+        assert_ne!(
+            original, edited,
+            "changed entry content must change the revision"
+        );
+
+        let renamed = revision_of_entries(&[
+            ("OEBPS/c1.xhtml", b"<html>one</html>"),
+            ("OEBPS/chapter-two.xhtml", b"<html>two</html>"),
+        ]);
+        assert_ne!(
+            original, renamed,
+            "a renamed spine entry must change the revision"
+        );
+    }
+
+    #[test]
+    fn content_revision_rejects_input_that_is_not_an_archive() {
+        let error = content_revision(std::io::Cursor::new(b"not a zip".to_vec()))
+            .expect_err("a non-archive has no revision");
+        assert!(error.starts_with("BOOK_PARSE_FAILED:"), "{error}");
     }
 
     fn build_test_epub() -> Vec<u8> {

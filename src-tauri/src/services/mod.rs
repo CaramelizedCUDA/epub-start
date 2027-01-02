@@ -25,7 +25,7 @@ pub use import_inspector::{
 };
 pub use library_service::{
     delete_book, get_reading_progress, import_book, list_books, open_book, relocate_book,
-    save_reading_location, save_reading_progress, set_txt_book_encoding,
+    save_reading_location, set_txt_book_encoding,
 };
 pub use notes_service::{create_note, delete_note, list_notes, update_note};
 #[cfg(feature = "b3-diagnostics")]

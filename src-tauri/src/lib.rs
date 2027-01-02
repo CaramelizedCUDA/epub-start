@@ -116,7 +116,6 @@ pub fn run() {
             commands::relocate_book::relocate_book,
             commands::delete_book::delete_book,
             commands::get_reading_progress::get_reading_progress,
-            commands::save_reading_progress::save_reading_progress,
             commands::reading_activity::begin_reading_activity,
             commands::reading_activity::observe_reading_activity,
             commands::reading_activity::get_library_reading_overview,

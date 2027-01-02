@@ -158,7 +158,6 @@ pub struct SelectedSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingProgress {
     pub book_id: String,
-    pub location_cfi: Option<String>,
     pub location_kind: Option<String>,
     pub location_version: Option<i64>,
     pub location_payload: Option<String>,
@@ -174,6 +173,11 @@ pub struct OpenBookResult {
     pub epub_root_url: String,
     pub capabilities: FormatCapabilities,
     pub txt_encoding: Option<TxtBookEncodingState>,
+    /// Revision of the content this open resolved to, when the format computes
+    /// one while opening (EPUB). Readers echo it back with every saved position
+    /// so a later open can tell whether the saved locator still describes the
+    /// same content.
+    pub content_revision: Option<String>,
 }
 
 fn default_epub_cfi_anchor_kind() -> String {

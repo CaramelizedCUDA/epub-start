@@ -40,6 +40,8 @@ export interface OpenBookResult {
   epub_root_url: string;
   capabilities?: FormatCapabilities;
   txt_encoding?: TxtBookEncodingState | null;
+  /** Revision of the content this open resolved to (EPUB); echoed back with every saved position. */
+  content_revision?: string | null;
 }
 
 export type InspectImportSourcesArgs = {
@@ -89,12 +91,6 @@ export type RelocateBookArgs = {
 
 export type GetReadingProgressArgs = {
   bookId: string;
-};
-
-export type SaveReadingProgressArgs = {
-  bookId: string;
-  locationCfi: string;
-  progression: number;
 };
 
 export type DeleteBookArgs = {

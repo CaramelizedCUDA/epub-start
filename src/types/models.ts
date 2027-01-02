@@ -87,7 +87,6 @@ export interface ComicOutline {
 
 export interface ReadingProgress {
   book_id: string;
-  location_cfi: string | null;
   location_kind?: ReadingLocationKind | null;
   location_version?: number | null;
   location_payload?: string | null;

@@ -228,7 +228,6 @@ pub fn delete_book(conn: &Connection, id: &str) -> SqliteResult<(String, Option<
 fn row_to_reading_progress(row: &rusqlite::Row) -> SqliteResult<ReadingProgress> {
     Ok(ReadingProgress {
         book_id: row.get("book_id")?,
-        location_cfi: row.get("location_cfi")?,
         location_kind: row.get("location_kind")?,
         location_version: row.get("location_version")?,
         location_payload: row.get("location_payload")?,
@@ -252,14 +251,17 @@ pub fn get_reading_progress(
 }
 
 pub fn upsert_reading_progress(conn: &Connection, progress: &ReadingProgress) -> SqliteResult<()> {
+    // The locator lives in location_kind / location_version / location_payload /
+    // content_revision only. The legacy location_cfi column is never written:
+    // V7 copied its historical values into location_payload, and leaving it out
+    // of this statement keeps those values untouched instead of duplicating them.
     conn.execute(
         "INSERT INTO reading_progress (
-            book_id, location_cfi, location_kind, location_version,
+            book_id, location_kind, location_version,
             location_payload, content_revision, progression, updated_at
          )
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(book_id) DO UPDATE SET
-           location_cfi = excluded.location_cfi,
            location_kind = excluded.location_kind,
            location_version = excluded.location_version,
            location_payload = excluded.location_payload,
@@ -268,7 +270,6 @@ pub fn upsert_reading_progress(conn: &Connection, progress: &ReadingProgress) ->
            updated_at = excluded.updated_at",
         params![
             progress.book_id,
-            progress.location_cfi,
             progress.location_kind,
             progress.location_version,
             progress.location_payload,
@@ -698,10 +699,9 @@ mod tests {
             &conn,
             &ReadingProgress {
                 book_id: book.id.clone(),
-                location_cfi: Some("epubcfi(/6/4)".into()),
                 location_kind: Some("epub_cfi".into()),
                 location_version: Some(1),
-                location_payload: None,
+                location_payload: Some("epubcfi(/6/4)".into()),
                 content_revision: None,
                 progression: Some(0.4),
                 updated_at: 1,
@@ -714,7 +714,7 @@ mod tests {
         update_book_by_source(&conn, &book).unwrap();
 
         let progress = get_reading_progress(&conn, &book.id).unwrap().unwrap();
-        assert_eq!(progress.location_cfi.as_deref(), Some("epubcfi(/6/4)"));
+        assert_eq!(progress.location_payload.as_deref(), Some("epubcfi(/6/4)"));
         assert_eq!(progress.progression, Some(0.4));
     }
 
@@ -728,10 +728,9 @@ mod tests {
             &conn,
             &ReadingProgress {
                 book_id: book.id.clone(),
-                location_cfi: Some("epubcfi(/6/8)".into()),
                 location_kind: Some("epub_cfi".into()),
                 location_version: Some(1),
-                location_payload: None,
+                location_payload: Some("epubcfi(/6/8)".into()),
                 content_revision: None,
                 progression: Some(0.6),
                 updated_at: 1,
@@ -747,7 +746,7 @@ mod tests {
         assert_eq!(restored.source_locator, "/tmp/new.epub");
         assert!(matches!(restored.status, BookStatus::Available));
         let progress = get_reading_progress(&conn, &book.id).unwrap().unwrap();
-        assert_eq!(progress.location_cfi.as_deref(), Some("epubcfi(/6/8)"));
+        assert_eq!(progress.location_payload.as_deref(), Some("epubcfi(/6/8)"));
         assert_eq!(progress.progression, Some(0.6));
     }
 
@@ -798,10 +797,9 @@ mod tests {
 
         let rp = ReadingProgress {
             book_id: "b6".to_string(),
-            location_cfi: Some("/6/4[chap01]!/4/2".to_string()),
             location_kind: Some("epub_cfi".into()),
             location_version: Some(1),
-            location_payload: None,
+            location_payload: Some("/6/4[chap01]!/4/2".to_string()),
             content_revision: None,
             progression: Some(0.5),
             updated_at: 1_700_000_000_000,
@@ -809,23 +807,95 @@ mod tests {
         upsert_reading_progress(&conn, &rp).unwrap();
 
         let saved = get_reading_progress(&conn, "b6").unwrap().unwrap();
-        assert_eq!(saved.location_cfi, rp.location_cfi);
+        assert_eq!(saved.location_payload, rp.location_payload);
         assert!((saved.progression.unwrap() - 0.5).abs() < f64::EPSILON);
 
         // Upsert again — should update, not duplicate
         let rp2 = ReadingProgress {
             book_id: "b6".to_string(),
-            location_cfi: Some("/6/4[chap02]!/4/2".to_string()),
             location_kind: Some("epub_cfi".into()),
             location_version: Some(1),
-            location_payload: None,
+            location_payload: Some("/6/4[chap02]!/4/2".to_string()),
             content_revision: None,
             progression: Some(0.75),
             updated_at: 1_700_000_001_000,
         };
         upsert_reading_progress(&conn, &rp2).unwrap();
         let saved2 = get_reading_progress(&conn, "b6").unwrap().unwrap();
-        assert_eq!(saved2.location_cfi, rp2.location_cfi);
+        assert_eq!(saved2.location_payload, rp2.location_payload);
+    }
+
+    #[test]
+    fn test_upsert_never_writes_the_legacy_location_cfi_column() {
+        let conn = seeded_db();
+        let book = sample_book("b6-legacy", "Legacy Column", "/tmp/legacy.epub");
+        insert_book(&conn, &book).unwrap();
+
+        // A row written before the locator model existed: V7 copies this value
+        // into location_payload, and the column itself is left as it was.
+        conn.execute(
+            "INSERT INTO reading_progress (
+                book_id, location_cfi, location_kind, location_version,
+                location_payload, content_revision, progression, updated_at
+             ) VALUES ('b6-legacy', 'epubcfi(/6/2)', 'epub_cfi', 1, 'epubcfi(/6/2)', NULL, 0.2, 5)",
+            [],
+        )
+        .unwrap();
+
+        upsert_reading_progress(
+            &conn,
+            &ReadingProgress {
+                book_id: "b6-legacy".to_string(),
+                location_kind: Some("epub_cfi".into()),
+                location_version: Some(1),
+                location_payload: Some("epubcfi(/6/8)".to_string()),
+                content_revision: Some("epub:abc".into()),
+                progression: Some(0.6),
+                updated_at: 9,
+            },
+        )
+        .unwrap();
+
+        let legacy_cfi: Option<String> = conn
+            .query_row(
+                "SELECT location_cfi FROM reading_progress WHERE book_id = 'b6-legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            legacy_cfi.as_deref(),
+            Some("epubcfi(/6/2)"),
+            "the legacy column must keep its historical value, never be rewritten"
+        );
+        let saved = get_reading_progress(&conn, "b6-legacy").unwrap().unwrap();
+        assert_eq!(saved.location_payload.as_deref(), Some("epubcfi(/6/8)"));
+        assert_eq!(saved.content_revision.as_deref(), Some("epub:abc"));
+
+        // A row created by the current write path has no legacy value at all.
+        let fresh = sample_book("b6-fresh", "Fresh", "/tmp/fresh.epub");
+        insert_book(&conn, &fresh).unwrap();
+        upsert_reading_progress(
+            &conn,
+            &ReadingProgress {
+                book_id: "b6-fresh".to_string(),
+                location_kind: Some("epub_cfi".into()),
+                location_version: Some(1),
+                location_payload: Some("epubcfi(/6/4)".to_string()),
+                content_revision: Some("epub:abc".into()),
+                progression: Some(0.4),
+                updated_at: 9,
+            },
+        )
+        .unwrap();
+        let fresh_cfi: Option<String> = conn
+            .query_row(
+                "SELECT location_cfi FROM reading_progress WHERE book_id = 'b6-fresh'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fresh_cfi, None);
     }
 
     #[test]
@@ -839,10 +909,9 @@ mod tests {
 
         let rp = ReadingProgress {
             book_id: "b7".to_string(),
-            location_cfi: Some("/6/4".to_string()),
             location_kind: Some("epub_cfi".into()),
             location_version: Some(1),
-            location_payload: None,
+            location_payload: Some("/6/4".to_string()),
             content_revision: None,
             progression: Some(0.3),
             updated_at: 1_700_000_000_000,

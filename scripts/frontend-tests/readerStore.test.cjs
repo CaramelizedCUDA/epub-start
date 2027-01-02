@@ -127,7 +127,10 @@ function makeSettings(flow = 'paginated') {
 function makeProgress(bookId, cfi) {
   return {
     book_id: bookId,
-    location_cfi: cfi,
+    location_kind: 'epub_cfi',
+    location_version: 1,
+    location_payload: cfi,
+    content_revision: null,
     progression: 0.25,
     updated_at: 1,
   };
@@ -207,9 +210,9 @@ test('a stale relocated callback cannot update the current book or schedule its 
   configureBooks(bookA, bookB);
   const saves = [];
   setReaderIpc({
-    saveReadingProgress: async (args) => {
+    saveReadingLocation: async (args) => {
       saves.push(args);
-      return makeProgress(args.bookId, args.locationCfi);
+      return makeProgress(args.bookId, args.locationPayload);
     },
   });
 
@@ -232,9 +235,9 @@ test('opening a new book flushes the old progress and clears transient reader st
   configureBooks(bookA, bookB);
   const saves = [];
   setReaderIpc({
-    saveReadingProgress: async (args) => {
+    saveReadingLocation: async (args) => {
       saves.push(args);
-      return makeProgress(args.bookId, args.locationCfi);
+      return makeProgress(args.bookId, args.locationPayload);
     },
   });
 
@@ -248,7 +251,14 @@ test('opening a new book flushes the old progress and clears transient reader st
   const openingB = useReaderStore.getState().open('B', 'epub://B/', makeSettings());
   await waitFor(() => useReaderStore.getState().bookId === 'B' && useReaderStore.getState().isLoading, 'B loading state');
 
-  assert.deepEqual(saves, [{ bookId: 'A', locationCfi: 'A-cfi', progression: 0.25 }]);
+  assert.deepEqual(saves, [{
+    bookId: 'A',
+    locationKind: 'epub_cfi',
+    locationVersion: 1,
+    locationPayload: 'A-cfi',
+    contentRevision: null,
+    progression: 0.25,
+  }]);
   assert.equal(useReaderStore.getState().currentCfi, null);
   assert.equal(useReaderStore.getState().currentPage, 0);
   assert.equal(useReaderStore.getState().totalPages, 0);
@@ -267,7 +277,7 @@ test('a settings operation started for an old book cannot replace the new book r
   const saveGate = deferred();
   const saves = [];
   setReaderIpc({
-    saveReadingProgress: (args) => {
+    saveReadingLocation: (args) => {
       saves.push(args);
       return saveGate.promise;
     },
@@ -329,7 +339,7 @@ test('queued settings previews replaced by a newer value are skipped', async () 
   const saveGate = deferred();
   const saves = [];
   setReaderIpc({
-    saveReadingProgress: (args) => {
+    saveReadingLocation: (args) => {
       saves.push(args);
       return saveGate.promise;
     },
@@ -354,6 +364,55 @@ test('queued settings previews replaced by a newer value are skipped', async () 
   assert.equal(useReaderStore.getState().rendition, bookA.renditions[2]);
   assert.equal(useReaderStore.getState().readingSettings.font_size_px, 22);
   assert.equal(useReaderStore.getState().readingSettings.flow, 'paginated');
+});
+
+test('each saved position carries the revision of the book it was taken in', async () => {
+  const bookA = new FakeBook('A');
+  const bookB = new FakeBook('B');
+  configureBooks(bookA, bookB);
+  const saves = [];
+  setReaderIpc({
+    saveReadingLocation: async (args) => {
+      saves.push(args);
+      return makeProgress(args.bookId, args.locationPayload);
+    },
+  });
+
+  await useReaderStore.getState().open('A', 'epub://A/', makeSettings(), undefined, 'epub:rev-A');
+  bookA.renditions[0].handler('relocated')(relocatedLocation('A-cfi', 2, 8, 'A.xhtml'));
+  // Opening B flushes A's pending write; that write must still carry A's revision.
+  await useReaderStore.getState().open('B', 'epub://B/', makeSettings(), undefined, 'epub:rev-B');
+  bookB.renditions[0].handler('relocated')(relocatedLocation('B-cfi', 1, 4, 'B.xhtml'));
+  useReaderStore.getState().close();
+
+  assert.deepEqual(
+    saves.map((args) => [args.bookId, args.locationKind, args.locationVersion, args.locationPayload, args.contentRevision]),
+    [
+      ['A', 'epub_cfi', 1, 'A-cfi', 'epub:rev-A'],
+      ['B', 'epub_cfi', 1, 'B-cfi', 'epub:rev-B'],
+    ],
+  );
+});
+
+test('a position dropped for another revision opens at the start instead of a stale CFI', async () => {
+  const bookA = new FakeBook('A');
+  configureBooks(bookA);
+  setReaderIpc({
+    getReadingProgress: async () => ({
+      book_id: 'A',
+      location_kind: null,
+      location_version: null,
+      location_payload: null,
+      content_revision: null,
+      progression: 0.4,
+      updated_at: 1,
+    }),
+  });
+
+  await useReaderStore.getState().open('A', 'epub://A/', makeSettings(), undefined, 'epub:new');
+
+  assert.deepEqual(bookA.renditions[0].displayCalls, [undefined]);
+  assert.equal(useReaderStore.getState().error, null);
 });
 
 test('delayed notes for an old book cannot overwrite the current book notes', async () => {
